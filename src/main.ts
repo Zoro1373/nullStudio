@@ -24,6 +24,9 @@ import { ExportImportManager } from './utils/exportImport';
 import { processAndUploadImage } from './utils/mediaPipeline';
 import { CURATED_FONTS, matchCuratedFont } from './utils/fonts';
 import { placeTemplate, TEMPLATES_GALLERY } from './templates/gallery';
+import { LandingPage } from './components/landingPage';
+import { DashboardView } from './components/dashboard';
+import { LaunchReel } from './components/launchReel';
 import type { ElementType, UserPresence } from './types/canvas';
 
 interface AppInstance {
@@ -56,6 +59,15 @@ class CollaborativeCanvasApp {
   private activeClient: 'primary' | 'secondary' = 'primary';
   private spawnCounter = 0;
   private deferredPwaPrompt: any = null;
+  private canvasInitialized = false;
+  private currentRoomId: string | null = null;
+  private pendingTemplateKey: string | undefined = undefined;
+  private landingPage: LandingPage | null = null;
+  private dashboardView: DashboardView | null = null;
+  private launchReel: LaunchReel | null = null;
+  private reelCleanupTimerId: number | null = null;
+  private globalShortcutsBound = false;
+  private connectorListenerBound = false;
 
   // Merged peer presence maps (WebSocket + Dual Mode + 1,000-worker simulation)
   private primaryWsPeers = new Map<number, UserPresence>();
@@ -75,8 +87,250 @@ class CollaborativeCanvasApp {
     initTheme();
     this.workflowGenerator = new WorkflowGenerator();
     this.setupPwaInstall();
-    this.initPrimaryClient();
-    this.setupGlobalShortcuts();
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('room')) {
+      this.showView('canvas', params.get('room') || 'hackathon');
+    } else if (window.location.hash === '#dashboard') {
+      this.showView('dashboard');
+    } else {
+      this.showView('landing');
+      this.playLaunchReel();
+    }
+
+    window.addEventListener('hashchange', () => {
+      const p = new URLSearchParams(window.location.search);
+      if (window.location.hash === '#dashboard' && !p.has('room')) {
+        this.showView('dashboard');
+      }
+    });
+  }
+
+  private getSavedUserName(): string {
+    return localStorage.getItem('obsidian-studio-user') || 'Alice (Client A)';
+  }
+
+  private getWsServerUrl(urlParams: URLSearchParams): string {
+    const override = urlParams.get('ws');
+    if (override) return override;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return import.meta.env.DEV
+      ? `${proto}//${window.location.host}/ws`
+      : `${proto}//${window.location.host}`;
+  }
+
+  private playLaunchReel(): void {
+    const container = document.getElementById('launchReelContainer');
+    if (!container) return;
+    container.style.display = '';
+
+    if (this.reelCleanupTimerId !== null) {
+      window.clearTimeout(this.reelCleanupTimerId);
+      this.reelCleanupTimerId = null;
+    }
+
+    const landingEl = document.getElementById('landingView');
+    const landingRoot = landingEl?.querySelector('.landing-root') as HTMLElement | null;
+    if (landingRoot) {
+      landingRoot.scrollTop = 0;
+    }
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (landingEl && !reducedMotion) {
+      landingEl.classList.remove('page-transition-enter', 'is-reel-entering', 'is-quick-enter');
+      landingEl.classList.add('is-reel-staged');
+    }
+
+    this.launchReel = new LaunchReel(container, {
+      onTransitionStart: (skipped) => {
+        if (!landingEl) return;
+        if (this.reelCleanupTimerId !== null) {
+          window.clearTimeout(this.reelCleanupTimerId);
+          this.reelCleanupTimerId = null;
+        }
+        landingEl.classList.remove('is-reel-staged', 'is-reel-entering', 'is-quick-enter', 'page-transition-enter');
+        if (reducedMotion) return;
+        void landingEl.offsetWidth;
+        landingEl.classList.add('is-reel-entering');
+        if (skipped) {
+          landingEl.classList.add('is-quick-enter');
+        }
+      },
+      onComplete: () => {
+        if (!landingEl) return;
+        landingEl.classList.remove('is-reel-staged');
+        this.reelCleanupTimerId = window.setTimeout(() => {
+          this.reelCleanupTimerId = null;
+          if (!landingEl.classList.contains('is-reel-staged')) {
+            landingEl.classList.remove('is-reel-entering', 'is-quick-enter');
+          }
+        }, 1100);
+      }
+    });
+    this.launchReel.start();
+  }
+
+  private async openTemplateFromLanding(tplKey: string): Promise<void> {
+    const tpl = TEMPLATES_GALLERY[tplKey];
+    const title = tpl?.title || `Template Board (${tplKey})`;
+    try {
+      const res = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: title,
+          owner: this.getSavedUserName(),
+          workspace: 'Core Studio'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.room?.id) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      this.showView('canvas', data.room.id, tplKey);
+    } catch (err: any) {
+      await showAlert({
+        title: 'Could Not Launch Template',
+        message: err?.message || 'Unable to create a room for this template on the server.',
+        tone: 'danger',
+        confirmLabel: 'OK'
+      });
+    }
+  }
+
+  private teardownCanvasSession(): void {
+    this.workerSimActive = false;
+    if (this.workerSimRafId !== null) {
+      cancelAnimationFrame(this.workerSimRafId);
+      this.workerSimRafId = null;
+    }
+    this.isDualMode = false;
+    this.activeClient = 'primary';
+    this.primaryWsPeers.clear();
+    this.secondaryWsPeers.clear();
+    this.dualPeerForPrimary = null;
+    this.dualPeerForSecondary = null;
+
+    if (this.secondaryApp) {
+      try { this.secondaryApp.engine.destroy(); } catch {}
+      try { this.secondaryApp.store.destroy(); } catch {}
+      this.secondaryApp = null;
+    }
+    const secPanel = document.getElementById('secondaryClientPanel');
+    if (secPanel) secPanel.style.display = 'none';
+    const splitWorkspace = document.getElementById('splitWorkspace');
+    splitWorkspace?.classList.remove('dual-mode');
+
+    if (this.primaryApp) {
+      try { this.primaryApp.engine.destroy(); } catch {}
+      try { this.primaryApp.store.destroy(); } catch {}
+    }
+
+    try { this.studioRail?.destroy(); } catch {}
+    this.studioRail = null;
+    this.propertyInspector = null;
+
+    ['layersPanelDrawer', 'dlqDrawer', 'syncDebuggerDrawer', 'collabDrawer', 'aiDrawer', 'contextualSelectionBar'].forEach((id) => {
+      document.getElementById(id)?.classList.remove('open');
+    });
+
+    const mainContainer = document.getElementById('primaryCanvasContainer');
+    if (mainContainer) {
+      mainContainer.innerHTML =
+        '<canvas id="gpu-stage" class="gpu-stage-canvas"></canvas><canvas id="overlay-stage" class="canvas-viewport overlay-stage-canvas"></canvas>';
+    }
+    const secContainer = document.getElementById('secondaryCanvasContainer');
+    if (secContainer) {
+      secContainer.innerHTML =
+        '<canvas id="gpu-stage-secondary" class="gpu-stage-canvas"></canvas><canvas id="overlay-stage-secondary" class="canvas-viewport overlay-stage-canvas"></canvas>';
+    }
+
+    const toolbarContainer = document.getElementById('primaryToolbarContainer');
+    if (toolbarContainer) toolbarContainer.innerHTML = '';
+    const hudContainer = document.getElementById('primaryHudContainer');
+    if (hudContainer) hudContainer.innerHTML = '';
+    const secHud = document.getElementById('secondaryHudContainer');
+    if (secHud) secHud.innerHTML = '';
+
+    this.canvasInitialized = false;
+    this.currentRoomId = null;
+  }
+
+  private showView(view: 'landing' | 'dashboard' | 'canvas', roomId?: string, templateKey?: string): void {
+    const landingEl = document.getElementById('landingView');
+    const dashEl = document.getElementById('dashboardView');
+    const canvasEl = document.getElementById('canvasView');
+    const reelEl = document.getElementById('launchReelContainer');
+    if (!landingEl || !dashEl || !canvasEl) return;
+
+    if (view !== 'canvas' && this.canvasInitialized) {
+      this.teardownCanvasSession();
+    }
+
+    if (view !== 'landing') {
+      landingEl.classList.remove('is-reel-staged', 'is-reel-entering', 'is-quick-enter');
+      if (reelEl) {
+        reelEl.innerHTML = '';
+        reelEl.style.display = 'none';
+      }
+    }
+
+    landingEl.style.display = view === 'landing' ? 'block' : 'none';
+    dashEl.style.display = view === 'dashboard' ? 'block' : 'none';
+    canvasEl.style.display = view === 'canvas' ? 'flex' : 'none';
+
+    const activeEl = view === 'landing' ? landingEl : view === 'dashboard' ? dashEl : canvasEl;
+    activeEl.classList.remove('page-transition-enter');
+    void activeEl.offsetWidth;
+    activeEl.classList.add('page-transition-enter');
+
+    if (view === 'landing') {
+      if (!this.landingPage) {
+        this.landingPage = new LandingPage(landingEl, {
+          onCreateWorkspace: () => this.showView('dashboard'),
+          onOpenDashboard: () => this.showView('dashboard'),
+          onOpenTemplate: (tplKey) => void this.openTemplateFromLanding(tplKey),
+          onReplayIntro: () => this.playLaunchReel()
+        });
+      }
+    } else if (view === 'dashboard') {
+      if (window.location.search || window.location.hash !== '#dashboard') {
+        history.replaceState(null, '', `${window.location.pathname}#dashboard`);
+      }
+      if (!this.dashboardView) {
+        this.dashboardView = new DashboardView(dashEl, {
+          onOpenBoard: (id, tplKey) => this.showView('canvas', id, tplKey),
+          onGoLanding: () => {
+            history.replaceState(null, '', window.location.pathname);
+            this.showView('landing');
+          }
+        });
+      } else {
+        void this.dashboardView.reload();
+      }
+    } else if (view === 'canvas') {
+      const targetRoom = roomId || new URLSearchParams(window.location.search).get('room') || 'hackathon';
+      if (roomId) {
+        const nextUrl = `${window.location.pathname}?room=${encodeURIComponent(targetRoom)}`;
+        history.replaceState(null, '', nextUrl);
+      }
+
+      if (this.canvasInitialized && this.currentRoomId !== targetRoom) {
+        this.teardownCanvasSession();
+      }
+
+      this.pendingTemplateKey = templateKey;
+      if (!this.canvasInitialized) {
+        this.canvasInitialized = true;
+        this.currentRoomId = targetRoom;
+        this.initPrimaryClient(targetRoom);
+        this.setupGlobalShortcuts();
+      } else if (templateKey && this.primaryApp) {
+        placeTemplate(templateKey, this.primaryApp.store, { x: 0, y: 0 });
+        this.primaryApp.engine.fitToContent();
+        this.pendingTemplateKey = undefined;
+      }
+    }
   }
 
   private syncMergedPeers(target: 'primary' | 'secondary'): void {
@@ -116,28 +370,40 @@ class CollaborativeCanvasApp {
     });
   }
 
-  private initPrimaryClient(): void {
+  private initPrimaryClient(explicitRoom?: string): void {
     const mainContainer = document.getElementById('primaryCanvasContainer')!;
     const toolbarContainer = document.getElementById('primaryToolbarContainer')!;
     const hudContainer = document.getElementById('primaryHudContainer')!;
     const textEditor = document.getElementById('textEditorOverlay') as HTMLTextAreaElement;
 
-    // Parse room name from URL query parameter (e.g. ?room=team-standup)
+    // Parse room name from explicit navigation or URL query parameter
     const urlParams = new URLSearchParams(window.location.search);
-    const roomParam = urlParams.get('room') || 'hackathon';
-    const userNameParam = urlParams.get('user') || 'Alice (Client A)';
-    const wsServerUrl =
-      urlParams.get('ws') ||
-      (import.meta.env.DEV && window.location.port !== '3000'
-        ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:3000`
-        : undefined);
+    const roomParam = explicitRoom || urlParams.get('room') || 'hackathon';
+    const userNameParam = urlParams.get('user') || this.getSavedUserName();
+    const wsServerUrl = this.getWsServerUrl(urlParams);
+
+    const idNameEl = document.querySelector('#primaryClientPanel .client-identity-tag .user-name');
+    const idAvatarEl = document.querySelector('#primaryClientPanel .client-identity-tag .user-avatar');
+    if (idNameEl) idNameEl.textContent = userNameParam;
+    if (idAvatarEl) idAvatarEl.textContent = (userNameParam[0] || 'A').toUpperCase();
 
     const store = new CRDTStore({
       roomName: roomParam,
       userName: userNameParam,
       userColor: '#3b82f6',
       serverUrl: wsServerUrl,
-      enableWebrtc: false
+      enableWebrtc: false,
+      onRoomDeleted: async () => {
+        if (!this.canvasInitialized) return;
+        this.teardownCanvasSession();
+        await showAlert({
+          title: 'Board Deleted',
+          message: 'This board was deleted in another session. Local offline cache has been cleared.',
+          tone: 'danger',
+          confirmLabel: 'Back to Dashboard'
+        });
+        this.showView('dashboard');
+      }
     });
 
     const engine = new CanvasEngine({
@@ -660,23 +926,30 @@ class CollaborativeCanvasApp {
       this.syncMergedPeers('primary');
     });
 
-    window.addEventListener('create-connector', (e: Event) => {
-      const { fromId, toId } = (e as CustomEvent).detail;
-      const app = this.getActiveApp();
-      app.store.createElement('connector', 0, 0, '', '#60a5fa', 0, 0, fromId, toId);
-      app.engine.setTool('select');
-      if (app === this.primaryApp) toolbar.setTool('select');
-    });
+    if (!this.connectorListenerBound) {
+      this.connectorListenerBound = true;
+      window.addEventListener('create-connector', (e: Event) => {
+        const { fromId, toId } = (e as CustomEvent).detail;
+        const app = this.getActiveApp();
+        app.store.createElement('connector', 0, 0, '', '#60a5fa', 0, 0, fromId, toId);
+        app.engine.setTool('select');
+        if (app === this.primaryApp) this.primaryApp.toolbar.setTool('select');
+      });
+    }
 
     engine.onCameraChange(() => {
       this.updateEditorPosition(this.primaryApp);
       toolbar.setZoom(engine.getCamera().zoom);
     });
 
-    // Seed starter content if board is completely empty
+    // Seed starter content or apply requested template once synced
     store.whenSynced().then((synced) => {
       this.updateBrandBadge(synced);
-      if (store.getAllElements().size === 0) {
+      const tplToApply = this.pendingTemplateKey;
+      this.pendingTemplateKey = undefined;
+      if (tplToApply && TEMPLATES_GALLERY[tplToApply] && store.getAllElements().size === 0) {
+        placeTemplate(tplToApply, store, { x: 0, y: 0 });
+      } else if (store.getAllElements().size === 0) {
         const id1 = store.createElement(
           'sticky',
           -260,
@@ -987,11 +1260,7 @@ class CollaborativeCanvasApp {
     secondaryPanel?.addEventListener('pointerdown', () => { this.activeClient = 'secondary'; });
 
     const urlParams = new URLSearchParams(window.location.search);
-    const wsServerUrl =
-      urlParams.get('ws') ||
-      (import.meta.env.DEV && window.location.port !== '3000'
-        ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:3000`
-        : undefined);
+    const wsServerUrl = this.getWsServerUrl(urlParams);
 
     const store = new CRDTStore({
       roomName: this.primaryApp.store.roomName,
@@ -1289,6 +1558,9 @@ class CollaborativeCanvasApp {
   }
 
   private setupGlobalShortcuts(): void {
+    if (this.globalShortcutsBound) return;
+    this.globalShortcutsBound = true;
+
     window.addEventListener('keyup', (e) => {
       if (e.code === 'Space') {
         this.primaryApp?.engine.setSpacePan(false);
@@ -1297,9 +1569,20 @@ class CollaborativeCanvasApp {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const canvasViewEl = document.getElementById('canvasView');
+      if (!this.canvasInitialized || !canvasViewEl || canvasViewEl.style.display === 'none') return;
+      if (document.body.classList.contains('presentation-mode-active')) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        targetEl?.isContentEditable
+      ) {
+        return;
+      }
 
       const app = this.getActiveApp();
+      if (!app) return;
       const isBob = app === this.secondaryApp;
       const key = e.key.toLowerCase();
 

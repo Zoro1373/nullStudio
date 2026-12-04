@@ -467,6 +467,159 @@ export const TEMPLATES_GALLERY: Record<string, StudioTemplate> = {
     connections: [
       { fromIndex: 0, toIndex: 2 }
     ]
+  },
+
+  business_model: {
+    title: 'Business Model Canvas',
+    description: '9 key building blocks of a sustainable enterprise software product',
+    category: 'Strategy',
+    nodes: [
+      { type: 'rectangle', title: 'Key Partners', color: '#bfdbfe', x: -500, y: -120, w: 220, h: 50 },
+      { type: 'sticky', title: 'Cloud providers, integration partners, payment gateways', color: '#bfdbfe', x: -500, y: -50, w: 220, h: 120 },
+      { type: 'rectangle', title: 'Key Activities', color: '#bbf7d0', x: -260, y: -120, w: 220, h: 50 },
+      { type: 'sticky', title: 'Engine development, CRDT testing, security audits', color: '#bbf7d0', x: -260, y: -50, w: 220, h: 120 },
+      { type: 'rectangle', title: 'Value Propositions', color: '#fef08a', x: -20, y: -120, w: 240, h: 50 },
+      { type: 'sticky', title: 'Offline-first collaboration where zero work is lost, plus workflow execution', color: '#fef08a', x: -20, y: -50, w: 240, h: 120 },
+      { type: 'rectangle', title: 'Customer Segments', color: '#fbcfe8', x: 240, y: -120, w: 220, h: 50 },
+      { type: 'sticky', title: 'Engineering squads, Product managers, Distributed teams', color: '#fbcfe8', x: 240, y: -50, w: 220, h: 120 },
+      { type: 'rectangle', title: 'Revenue Streams', color: '#ddd6fe', x: 480, y: -120, w: 220, h: 50 },
+      { type: 'sticky', title: 'Team SaaS seats, Enterprise self-hosted relays, API compute', color: '#ddd6fe', x: 480, y: -50, w: 220, h: 120 }
+    ],
+    connections: []
+  },
+
+  mind_map: {
+    title: 'Product Strategy Mind Map',
+    description: 'Hierarchical tree diagram centered on product vision and branched initiatives',
+    category: 'Ideation',
+    nodes: [
+      { type: 'circle', title: 'Collaborative Workspace', color: '#fbcfe8', x: -80, y: 0, w: 180, h: 180 },
+      { type: 'rectangle', title: 'Real-Time Sync Engine', color: '#bfdbfe', x: -380, y: -160, w: 230, h: 80 },
+      { type: 'sticky', title: 'CRDT convergence & Y.Text', color: '#bfdbfe', x: -380, y: -60, w: 230, h: 70 },
+      { type: 'rectangle', title: 'Workflow Automation', color: '#bbf7d0', x: 200, y: -160, w: 230, h: 80 },
+      { type: 'sticky', title: 'DAG execution & DLQ replay', color: '#bbf7d0', x: 200, y: -60, w: 230, h: 70 },
+      { type: 'rectangle', title: 'Enterprise Security', color: '#fef08a', x: -380, y: 160, w: 230, h: 80 },
+      { type: 'sticky', title: 'RBAC, room tokens, backups', color: '#fef08a', x: -380, y: 260, w: 230, h: 70 },
+      { type: 'rectangle', title: 'Canvas Intelligence', color: '#ddd6fe', x: 200, y: 160, w: 230, h: 80 },
+      { type: 'sticky', title: 'Summaries, clustering, tasks', color: '#ddd6fe', x: 200, y: 260, w: 230, h: 70 }
+    ],
+    connections: [
+      { fromIndex: 0, toIndex: 1 },
+      { fromIndex: 1, toIndex: 2 },
+      { fromIndex: 0, toIndex: 3 },
+      { fromIndex: 3, toIndex: 4 },
+      { fromIndex: 0, toIndex: 5 },
+      { fromIndex: 5, toIndex: 6 },
+      { fromIndex: 0, toIndex: 7 },
+      { fromIndex: 7, toIndex: 8 }
+    ]
+  },
+
+  flowchart: {
+    title: 'Standard Decision Flowchart',
+    description: 'Process diagram with start, decision conditions, and outcome paths',
+    category: 'Engineering',
+    nodes: [
+      { type: 'circle', title: 'Start: User Action', color: '#bbf7d0', x: -300, y: 0, w: 140, h: 140 },
+      { type: 'rectangle', title: 'Check Network Online?', color: '#fef08a', x: -80, y: 25, w: 210, h: 90 },
+      { type: 'sticky', title: 'Sync to WebSocket Relay', color: '#bfdbfe', x: 220, y: -80, w: 220, h: 90 },
+      { type: 'sticky', title: 'Buffer in IndexedDB Storage', color: '#fed7aa', x: 220, y: 130, w: 220, h: 90 },
+      { type: 'rectangle', title: 'Deterministic Convergence', color: '#bbf7d0', x: 520, y: 25, w: 230, h: 90 }
+    ],
+    connections: [
+      { fromIndex: 0, toIndex: 1 },
+      { fromIndex: 1, toIndex: 2, label: 'online == true' },
+      { fromIndex: 1, toIndex: 3, label: 'online == false' },
+      { fromIndex: 2, toIndex: 4 },
+      { fromIndex: 3, toIndex: 4, label: 'on reconnect' }
+    ]
+  },
+
+  roadmap: {
+    title: 'Product Roadmap 2026',
+    description: 'Quarterly milestones across Q1, Q2, Q3, and Q4',
+    category: 'Product Design',
+    nodes: [
+      { type: 'rectangle', title: 'Q1: Core CRDT & Offline', color: '#bfdbfe', x: -450, y: -100, w: 230, h: 60 },
+      { type: 'sticky', title: '• Nested Y.Map schema\n• Character diff merging\n• 60 FPS optimistic drag', color: '#bfdbfe', x: -450, y: -30, w: 230, h: 120 },
+      { type: 'rectangle', title: 'Q2: Synthesis & Workflows', color: '#bbf7d0', x: -180, y: -100, w: 230, h: 60 },
+      { type: 'sticky', title: '• Structured generation\n• Live node runner\n• Persistent DLQ replay', color: '#bbf7d0', x: -180, y: -30, w: 230, h: 120 },
+      { type: 'rectangle', title: 'Q3: Enterprise Scale', color: '#fef08a', x: 90, y: -100, w: 230, h: 60 },
+      { type: 'sticky', title: '• Multi-room RBAC\n• Token safety\n• Server snapshot journal', color: '#fef08a', x: 90, y: -30, w: 230, h: 120 },
+      { type: 'rectangle', title: 'Q4: 10,000+ Scalability', color: '#ddd6fe', x: 360, y: -100, w: 230, h: 60 },
+      { type: 'sticky', title: '• Spatial grid index\n• OffscreenCanvas worker\n• Vector PDF export', color: '#ddd6fe', x: 360, y: -30, w: 230, h: 120 }
+    ],
+    connections: [
+      { fromIndex: 0, toIndex: 2 },
+      { fromIndex: 2, toIndex: 4 },
+      { fromIndex: 4, toIndex: 6 }
+    ]
+  },
+
+  sprint_planning: {
+    title: 'Sprint Planning & Estimation',
+    description: 'Story point estimations, sprint goals, and resource commitments',
+    category: 'Project Management',
+    nodes: [
+      { type: 'rectangle', title: 'Sprint 24 Goal', color: '#bfdbfe', x: -300, y: -140, w: 600, h: 50 },
+      { type: 'sticky', title: 'Deliver production-grade collaborative canvas with dead-letter recovery and multi-selection.', color: '#bfdbfe', x: -300, y: -80, w: 600, h: 80 },
+      { type: 'sticky', title: 'Task 1: Multi-select marquee & alignment [3 pts]', color: '#bbf7d0', x: -300, y: 30, w: 280, h: 90 },
+      { type: 'sticky', title: 'Task 2: Real-time team voting engine [2 pts]', color: '#fef08a', x: 20, y: 30, w: 280, h: 90 },
+      { type: 'sticky', title: 'Task 3: Object-level comments with replies [3 pts]', color: '#fed7aa', x: -300, y: 140, w: 280, h: 90 },
+      { type: 'sticky', title: 'Task 4: Server snapshot backup recovery [2 pts]', color: '#ddd6fe', x: 20, y: 140, w: 280, h: 90 }
+    ],
+    connections: []
+  },
+
+  incident: {
+    title: 'Incident Response & Escalation',
+    description: 'PagerDuty alert, Datadog metric verification, On-Call SMS paging, Jira ticket',
+    category: 'DevOps / Reliability',
+    nodes: [
+      { type: 'rectangle', title: 'Trigger: Datadog Alert P0 Latency > 500ms', color: '#fca5a5', x: -360, y: -40, w: 240, h: 90 },
+      { type: 'sticky', title: 'Step 1: Page On-Call Primary via Twilio SMS', color: '#fed7aa', x: -70, y: -40, w: 230, h: 90 },
+      { type: 'rectangle', title: 'Step 2: Capture Heap Snapshot & CPU Profile', color: '#ddd6fe', x: 210, y: -40, w: 230, h: 90 },
+      { type: 'sticky', title: 'Step 3: Create Incident Ticket in Jira', color: '#bfdbfe', x: 490, y: -40, w: 220, h: 90 }
+    ],
+    connections: [
+      { fromIndex: 0, toIndex: 1 },
+      { fromIndex: 1, toIndex: 2 },
+      { fromIndex: 2, toIndex: 3 }
+    ]
+  },
+
+  onboarding: {
+    title: 'Customer Onboarding Pipeline',
+    description: 'Webhook listener, database insertion, welcome email, and Slack alert',
+    category: 'SaaS Automation',
+    nodes: [
+      { type: 'rectangle', title: 'Trigger: POST /webhook/signup', color: '#bfdbfe', x: -380, y: -40, w: 220, h: 90 },
+      { type: 'sticky', title: 'Step 1: Insert user into PostgreSQL', color: '#bbf7d0', x: -110, y: -40, w: 220, h: 90 },
+      { type: 'rectangle', title: 'Step 2: Send Welcome Email via SendGrid', color: '#fef08a', x: 160, y: -40, w: 230, h: 90 },
+      { type: 'sticky', title: 'Step 3: Post announcement to #growth in Slack', color: '#fbcfe8', x: 440, y: -40, w: 240, h: 90 }
+    ],
+    connections: [
+      { fromIndex: 0, toIndex: 1 },
+      { fromIndex: 1, toIndex: 2 },
+      { fromIndex: 2, toIndex: 3 }
+    ]
+  },
+
+  payment: {
+    title: 'Payment Webhook & Receipt Automation',
+    description: 'Stripe charge success, invoice generation, Google Sheet append, email receipt',
+    category: 'Fintech / Billing',
+    nodes: [
+      { type: 'rectangle', title: '💳 Trigger: Stripe payment_intent.succeeded', color: '#bbf7d0', x: -360, y: -40, w: 240, h: 90 },
+      { type: 'sticky', title: '📄 Step 1: Generate PDF Invoice & S3 Upload', color: '#fef08a', x: -70, y: -40, w: 230, h: 90 },
+      { type: 'rectangle', title: '📊 Step 2: Append row to Q4 Financial Sheet', color: '#bfdbfe', x: 210, y: -40, w: 230, h: 90 },
+      { type: 'sticky', title: '📧 Step 3: Email Tax Receipt to Buyer', color: '#fbcfe8', x: 490, y: -40, w: 220, h: 90 }
+    ],
+    connections: [
+      { fromIndex: 0, toIndex: 1 },
+      { fromIndex: 1, toIndex: 2 },
+      { fromIndex: 2, toIndex: 3 }
+    ]
   }
 };
 

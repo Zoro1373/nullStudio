@@ -28,6 +28,7 @@ export interface CRDTStoreOptions {
   userColor?: string;
   enableIndexedDB?: boolean;
   enableWebrtc?: boolean;
+  onRoomDeleted?: (roomName: string) => void;
 }
 
 const PALETTE = ['#fef08a', '#bbf7d0', '#fbcfe8', '#bfdbfe', '#fed7aa', '#ddd6fe'];
@@ -99,11 +100,16 @@ export class CRDTStore {
   private syncDebugListeners = new Set<(state: SyncDebugState) => void>();
   private activityListeners = new Set<(activities: ActivityItem[]) => void>();
   private votingListeners = new Set<(session: VotingSession | null) => void>();
+  private roomDeletedListeners = new Set<(roomName: string) => void>();
+  private roomDeletedHandled = false;
   private chaosTimer: any = null;
 
   constructor(options: CRDTStoreOptions = {}) {
     const rawRoom = options.roomName || 'default';
     this.roomName = rawRoom.startsWith('board-v1-') ? rawRoom : `board-v1-${rawRoom}`;
+    if (options.onRoomDeleted) {
+      this.roomDeletedListeners.add(options.onRoomDeleted);
+    }
     this.localOrigin = 'client_' + nanoid(8);
     this.userName = options.userName || `User-${this.localOrigin.substring(7, 11)}`;
     this.userColor = options.userColor || USER_COLORS[Math.floor(Math.random() * USER_COLORS.length)];
@@ -169,6 +175,13 @@ export class CRDTStore {
           this.fullRebuildNeeded = true;
           this.scheduleElementsNotification();
           settleSynced(true);
+        }
+      });
+
+      this.wsProvider.on('connection-close', (event: CloseEvent | null) => {
+        if (event && event.code === 4410 && !this.roomDeletedHandled) {
+          this.roomDeletedHandled = true;
+          void this.handleRemoteRoomDeleted();
         }
       });
 
@@ -1669,6 +1682,52 @@ export class CRDTStore {
     if (this.votingListeners.size === 0) return;
     const session = this.getVotingSession();
     this.votingListeners.forEach((cb) => cb(session));
+  }
+
+  public onRoomDeleted(cb: (roomName: string) => void): () => void {
+    this.roomDeletedListeners.add(cb);
+    return () => this.roomDeletedListeners.delete(cb);
+  }
+
+  private async handleRemoteRoomDeleted(): Promise<void> {
+    if (this.wsProvider) {
+      this.wsProvider.shouldConnect = false;
+      try {
+        this.wsProvider.disconnect();
+      } catch {}
+    }
+    this.connectionStatus = 'offline';
+    this.notifyStatusChanged();
+    this.notifySyncDebug();
+
+    if (this.idbPersistence) {
+      try {
+        await this.idbPersistence.destroy();
+      } catch {}
+      this.idbPersistence = null;
+    }
+
+    if (typeof indexedDB !== 'undefined') {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        try {
+          const req = indexedDB.deleteDatabase(this.roomName);
+          req.onsuccess = () => done();
+          req.onerror = () => done();
+          req.onblocked = () => done();
+          setTimeout(done, 400);
+        } catch {
+          done();
+        }
+      });
+    }
+
+    this.roomDeletedListeners.forEach((cb) => cb(this.roomName));
   }
 
   public destroy(): void {

@@ -741,7 +741,9 @@ const server = http.createServer(async (req, res) => {
           ? body.workspace.trim().slice(0, 60)
           : 'Core Studio';
 
+      const wsAlias = roomId.startsWith('board-v1-') ? roomId : `board-v1-${roomId}`;
       deletedRooms.delete(roomId);
+      deletedRooms.delete(wsAlias);
       const existing = roomsMetadata[roomId];
       roomsMetadata[roomId] = {
         id: roomId,
@@ -775,7 +777,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 400, { error: 'Invalid room id' });
     }
 
-    deletedRooms.add(roomId);
+    const altDocId = roomId.startsWith('board-v1-') ? roomId.slice('board-v1-'.length) : `board-v1-${roomId}`;
+    const candidateDocIds = Array.from(new Set([roomId, altDocId].filter(isValidRoomId)));
+
+    for (const cid of candidateDocIds) {
+      deletedRooms.add(cid);
+    }
 
     if (roomsMetadata[roomId]) {
       delete roomsMetadata[roomId];
@@ -783,32 +790,37 @@ const server = http.createServer(async (req, res) => {
     }
 
     let closedClients = 0;
-    if (docs && docs.has(roomId)) {
-      const activeDoc = docs.get(roomId);
-      if (activeDoc) {
-        activeDoc._deleted = true;
-        if (typeof activeDoc._cancelPersistence === 'function') {
-          activeDoc._cancelPersistence();
-        }
-        docs.delete(roomId);
-        if (activeDoc.conns) {
-          for (const [conn] of Array.from(activeDoc.conns.entries())) {
-            activeDoc.conns.delete(conn);
-            closedClients++;
-            try {
-              conn.close(4410, 'Room deleted');
-            } catch {}
+    for (const cid of candidateDocIds) {
+      if (docs && docs.has(cid)) {
+        const activeDoc = docs.get(cid);
+        if (activeDoc) {
+          activeDoc._deleted = true;
+          if (typeof activeDoc._cancelPersistence === 'function') {
+            activeDoc._cancelPersistence();
           }
+          docs.delete(cid);
+          if (activeDoc.conns) {
+            for (const [conn] of Array.from(activeDoc.conns.entries())) {
+              activeDoc.conns.delete(conn);
+              closedClients++;
+              try {
+                conn.close(4410, 'Room deleted');
+              } catch {}
+            }
+          }
+          try {
+            activeDoc.destroy();
+          } catch {}
         }
-        try {
-          activeDoc.destroy();
-        } catch {}
+      }
+
+      const cPaths = resolveBackupPaths(cid);
+      if (cPaths) {
+        try { if (fs.existsSync(cPaths.snapshotPath)) fs.unlinkSync(cPaths.snapshotPath); } catch {}
+        try { if (fs.existsSync(cPaths.journalPath)) fs.unlinkSync(cPaths.journalPath); } catch {}
+        try { if (fs.existsSync(cPaths.tmpSnapPath)) fs.unlinkSync(cPaths.tmpSnapPath); } catch {}
       }
     }
-
-    try { if (fs.existsSync(paths.snapshotPath)) fs.unlinkSync(paths.snapshotPath); } catch {}
-    try { if (fs.existsSync(paths.journalPath)) fs.unlinkSync(paths.journalPath); } catch {}
-    try { if (fs.existsSync(paths.tmpSnapPath)) fs.unlinkSync(paths.tmpSnapPath); } catch {}
 
     return sendJson(res, 200, { success: true, deleted: roomId, closedClients });
   }
