@@ -2979,3 +2979,20 @@ body.presentation-mode-active .canvas-zoom-bar {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
 }
+
+@media (max-width: 480px) {
+  .client-identity-tag,
+  #primaryClientPanel .client-identity-tag {
+    display: none;
+  }
+
+  .telemetry-overlay {
+    top: 10px;
+    right: 10px;
+  }
+
+  .telemetry-card {
+    width: min(244px, calc(100vw - 80px));
+    max-width: calc(100vw - 80px);
+  }
+}

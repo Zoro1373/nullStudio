@@ -806,6 +806,90 @@
   }
 }
 
+@media (max-width: 480px) {
+  .landing-root.ns-landing {
+    overflow-x: clip;
+    max-width: 100vw;
+  }
+  .ns-nav {
+    max-width: 100vw;
+    overflow: hidden;
+  }
+  .ns-nav-inner {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .ns-brand {
+    font-size: 0.92rem;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .ns-nav-actions {
+    gap: 4px;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  .ns-link-btn {
+    padding: 4px 6px;
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+  #landingReplayIntro {
+    display: none;
+  }
+  .ns-icon-btn {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+  }
+  .ns-nav .ns-pill-btn {
+    padding: 7px 12px;
+    font-size: 0.75rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .ns-stage {
+    max-width: 100vw;
+    overflow: hidden;
+  }
+  .ns-copy {
+    padding: 16px;
+  }
+  .ns-copy h1 {
+    font-size: clamp(1.9rem, 9vw, 2.5rem);
+    word-break: break-word;
+  }
+  .ns-man {
+    padding: 72px 16px 64px;
+    overflow-x: clip;
+  }
+  .ns-man p {
+    font-size: 1.48rem;
+  }
+  .ns-section {
+    padding: 52px 16px;
+    overflow-x: clip;
+  }
+  .ns-stack-viewport {
+    height: 270px;
+    overflow: hidden;
+  }
+  .ns-stack-rig {
+    max-width: 100%;
+    height: 210px;
+  }
+  .ns-end {
+    padding: 68px 16px 80px;
+    overflow-x: clip;
+  }
+  .ns-end h2 {
+    font-size: clamp(1.95rem, 9.5vw, 2.6rem);
+  }
+  .ns-footer {
+    padding: 20px 16px 28px;
+  }
+}
+
 /* =====================================================================
    TOUR-TO-HOME HANDOFF CHOREOGRAPHY (Preserved for LaunchReel)
    ===================================================================== */

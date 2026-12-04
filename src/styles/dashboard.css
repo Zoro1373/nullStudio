@@ -802,3 +802,58 @@
     padding: 20px 18px 36px;
   }
 }
+
+@media (max-width: 480px) {
+  .dash-sidebar:not(.mobile-expanded) {
+    width: 58px;
+    padding: 14px 8px;
+  }
+  .dash-sidebar:not(.mobile-expanded) .dash-label,
+  .dash-sidebar:not(.mobile-expanded) .dash-ws-meta,
+  .dash-sidebar:not(.mobile-expanded) .dash-user-meta,
+  .dash-sidebar:not(.mobile-expanded) .dash-sidebar-kicker {
+    display: none;
+  }
+  .dash-sidebar:not(.mobile-expanded) .dash-ws-switcher,
+  .dash-sidebar:not(.mobile-expanded) .dash-nav-item,
+  .dash-sidebar:not(.mobile-expanded) .dash-user-card {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .dash-sidebar:not(.mobile-expanded) .dash-nav-item.active::before {
+    display: none;
+  }
+  .dash-topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .dash-search-wrap {
+    min-width: 0;
+  }
+  .dash-search-input {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 0.78rem;
+  }
+  .dash-topbar-actions {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .dash-icon-pill {
+    width: 32px;
+    height: 32px;
+  }
+  .dash-primary-pill {
+    padding: 0 10px;
+    height: 34px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .dash-content {
+    padding: 16px 12px 28px;
+  }
+  .dash-notif-popover {
+    width: min(296px, calc(100vw - 76px));
+  }
+}
