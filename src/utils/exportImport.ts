@@ -1,6 +1,87 @@
 import type { CanvasElement } from '../types/canvas';
 import type { CRDTStore } from '../store/crdt';
-import type { CanvasEngine } from '../canvas/controller';
+import { escapeHtml } from './sanitize';
+import type {
+  ExportJsonPayload,
+  ExportWorkerRequest,
+  ExportWorkerResponse
+} from '../workers/exportWorker';
+
+interface PendingExportJob {
+  resolve: (blob: Blob) => void;
+  reject: (err: Error) => void;
+}
+
+let exportWorkerInstance: Worker | null = null;
+let nextExportRequestId = 1;
+const pendingExportJobs = new Map<number, PendingExportJob>();
+
+function rejectAllPendingExports(reason: string): void {
+  const err = new Error(reason);
+  for (const job of pendingExportJobs.values()) {
+    job.reject(err);
+  }
+  pendingExportJobs.clear();
+}
+
+function getExportWorker(): Worker {
+  if (exportWorkerInstance) return exportWorkerInstance;
+
+  if (typeof Worker === 'undefined') {
+    throw new Error('Web Workers are not supported in this browser.');
+  }
+
+  const worker = new Worker(new URL('../workers/exportWorker.ts', import.meta.url), {
+    type: 'module'
+  });
+
+  worker.onmessage = (event: MessageEvent<ExportWorkerResponse>) => {
+    const msg = event.data;
+    if (!msg || typeof msg.id !== 'number') return;
+    const job = pendingExportJobs.get(msg.id);
+    if (!job) return;
+    pendingExportJobs.delete(msg.id);
+
+    if (!msg.ok) {
+      job.reject(new Error(msg.error || 'Worker export failed.'));
+      return;
+    }
+
+    job.resolve(new Blob([msg.buffer], { type: msg.mimeType }));
+  };
+
+  worker.onerror = (event: ErrorEvent) => {
+    const detail = event?.message || 'Export worker crashed unexpectedly.';
+    if (exportWorkerInstance === worker) {
+      exportWorkerInstance = null;
+    }
+    try {
+      worker.terminate();
+    } catch {
+      // ignore termination failure
+    }
+    rejectAllPendingExports(detail);
+  };
+
+  exportWorkerInstance = worker;
+  return worker;
+}
+
+function dispatchExportWorker(request: Omit<ExportWorkerRequest, 'id'>): Promise<Blob> {
+  const worker = getExportWorker();
+  const id = nextExportRequestId++;
+  const message = { ...request, id } as ExportWorkerRequest;
+
+  return new Promise<Blob>((resolve, reject) => {
+    pendingExportJobs.set(id, { resolve, reject });
+    try {
+      worker.postMessage(message);
+    } catch (err) {
+      pendingExportJobs.delete(id);
+      reject(err instanceof Error ? err : new Error('Failed to post export task to worker.'));
+    }
+  });
+}
 
 export class ExportImportManager {
   /**
@@ -51,10 +132,7 @@ export class ExportImportManager {
     active
       .filter((e) => e.type !== 'connector')
       .forEach((el) => {
-        const escaped = (el.text || '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
+        const escaped = escapeHtml(el.text || '');
 
         if (el.type === 'circle') {
           const r = el.width / 2;
@@ -69,12 +147,9 @@ export class ExportImportManager {
     return svg;
   }
 
-  /**
-   * Export to JSON with Schema Versioning
-   */
-  public static exportToJSON(store: CRDTStore): string {
+  private static buildJSONPayload(store: CRDTStore): ExportJsonPayload {
     const elements = Array.from(store.getAllElements().values()).filter((e) => !e.deleted);
-    const data = {
+    return {
       version: '2.0.0',
       exportedAt: new Date().toISOString(),
       roomName: store.roomName,
@@ -83,7 +158,49 @@ export class ExportImportManager {
       votingSession: store.getVotingSession(),
       activityLog: store.getActivityLog().slice(0, 50)
     };
-    return JSON.stringify(data, null, 2);
+  }
+
+  /**
+   * Export to JSON with Schema Versioning (synchronous helper)
+   */
+  public static exportToJSON(store: CRDTStore): string {
+    return JSON.stringify(this.buildJSONPayload(store), null, 2);
+  }
+
+  /**
+   * Export Canvas to high-res PNG off the main thread via exportWorker
+   */
+  public static async exportToPNGAsync(elements: CanvasElement[], scale: number = 2): Promise<Blob> {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    return dispatchExportWorker({
+      kind: 'export-png',
+      elements,
+      origin,
+      scale
+    });
+  }
+
+  /**
+   * Export Canvas to escaped SVG vector off the main thread via exportWorker
+   */
+  public static async exportToSVGAsync(elements: CanvasElement[]): Promise<Blob> {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    return dispatchExportWorker({
+      kind: 'export-svg',
+      elements,
+      origin
+    });
+  }
+
+  /**
+   * Serialize JSON v2 snapshot off the main thread via exportWorker
+   */
+  public static async exportToJSONAsync(store: CRDTStore): Promise<Blob> {
+    const payload = this.buildJSONPayload(store);
+    return dispatchExportWorker({
+      kind: 'export-json',
+      payload
+    });
   }
 
   /**
@@ -257,13 +374,15 @@ export class ExportImportManager {
   /**
    * Trigger Download of any blob/text content in browser
    */
-  public static triggerDownload(content: string, filename: string, mimeType: string): void {
-    const blob = new Blob([content], { type: mimeType });
+  public static triggerDownload(content: string | Blob, filename: string, mimeType: string): void {
+    const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

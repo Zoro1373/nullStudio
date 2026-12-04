@@ -1,5 +1,6 @@
 import type { CRDTStore } from '../store/crdt';
 import type { CanvasElement, ConnectorStyle, ConnectorType } from '../types/canvas';
+import { CURATED_FONTS, matchCuratedFont } from '../utils/fonts';
 import { escapeHtml } from '../utils/sanitize';
 
 export interface PropertyInspectorCallbacks {
@@ -38,13 +39,6 @@ const BORDER_SWATCHES = [
   { value: '#ef4444', preview: '#ef4444', label: 'Alert Red' }
 ];
 
-const FONT_FAMILIES = [
-  { label: 'Inter', value: 'system-ui, -apple-system, sans-serif' },
-  { label: 'Space Grotesk', value: 'Space Grotesk, Inter, sans-serif' },
-  { label: 'JetBrains Mono', value: 'JetBrains Mono, Consolas, monospace' },
-  { label: 'Editorial Serif', value: 'Georgia, Cambria, serif' }
-];
-
 const FONT_SIZES = [11, 12, 14, 16, 18, 22, 28, 36];
 
 function normalizeHexForPicker(color: string | undefined): string {
@@ -57,11 +51,13 @@ export class PropertyInspector {
   private callbacks: PropertyInspectorCallbacks;
   private rootEl: HTMLElement;
   private selectedIds: string[] = [];
+  private elementsMap: Map<string, CanvasElement>;
   private lastRenderHash = '';
 
   constructor(store: CRDTStore, callbacks: PropertyInspectorCallbacks) {
     this.store = store;
     this.callbacks = callbacks;
+    this.elementsMap = store.getAllElements();
 
     const existing = document.getElementById('contextualSelectionBar');
     if (existing) {
@@ -80,13 +76,18 @@ export class PropertyInspector {
     this.bindEvents();
   }
 
+  public setElementsMap(elements: Map<string, CanvasElement>): void {
+    this.elementsMap = elements;
+    this.refreshFromStore();
+  }
+
   public updateSelection(selectedIds: string[]): void {
     this.selectedIds = [...selectedIds];
     this.refreshFromStore();
   }
 
   public refreshFromStore(): void {
-    const allElements = this.store.getAllElements();
+    const allElements = this.elementsMap;
     const selected: CanvasElement[] = [];
     for (const id of this.selectedIds) {
       const el = allElements.get(id);
@@ -217,13 +218,13 @@ export class PropertyInspector {
 
     // 2. Sticky / Text Typography Controls
     if (hasStickyOrText) {
-      const curFont = firstTextEl.fontFamily || FONT_FAMILIES[0].value;
+      const curFont = matchCuratedFont(firstTextEl.fontFamily).family;
       const curSize = firstTextEl.fontSize || 14;
       const curAlign = firstTextEl.textAlign || 'left';
 
-      const fontOptionsHtml = FONT_FAMILIES.map((f) => {
-        const selectedAttr = curFont === f.value ? ' selected' : '';
-        return `<option value="${escapeHtml(f.value)}"${selectedAttr}>${escapeHtml(f.label)}</option>`;
+      const fontOptionsHtml = CURATED_FONTS.map((f) => {
+        const selectedAttr = curFont === f.family ? ' selected' : '';
+        return `<option value="${escapeHtml(f.family)}"${selectedAttr}>${escapeHtml(f.name)}</option>`;
       }).join('');
 
       const sizeOptionsHtml = FONT_SIZES.map((sz) => {
@@ -319,7 +320,7 @@ export class PropertyInspector {
     updates: Partial<CanvasElement>,
     predicate?: (el: CanvasElement) => boolean
   ): void {
-    const allElements = this.store.getAllElements();
+    const allElements = this.elementsMap;
     const targetIds: string[] = [];
     for (const id of this.selectedIds) {
       const el = allElements.get(id);
@@ -382,7 +383,7 @@ export class PropertyInspector {
 
       const arrowSide = btn.getAttribute('data-prop-arrow');
       if (arrowSide === 'start' || arrowSide === 'end') {
-        const all = this.store.getAllElements();
+        const all = this.elementsMap;
         const firstConn = this.selectedIds.map((id) => all.get(id)).find((el) => el?.type === 'connector');
         if (!firstConn) return;
         if (arrowSide === 'start') {

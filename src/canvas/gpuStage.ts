@@ -963,6 +963,10 @@ export class GpuStage {
     return this.isInitialized && !this.isDestroyed && !this.isContextLost;
   }
 
+  public invalidateAll(): void {
+    this.entryMeta.clear();
+  }
+
   public destroy(): void {
     this.isDestroyed = true;
     this.isInitialized = false;

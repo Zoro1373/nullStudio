@@ -22,6 +22,7 @@ export interface CanvasCallbacks {
   onResolveConflict?: (id: string, keepOther: boolean) => void;
   onCursorMove?: (x: number, y: number, selectedIds: string[]) => void;
   onCreateConnector?: (fromId: string, toId: string) => void;
+  onFileDrop?: (file: File, worldX: number, worldY: number) => void;
 }
 
 type ResizeHandleType = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rot';
@@ -242,6 +243,15 @@ export class CanvasEngine implements CanvasController {
    *  Called externally whenever peers or other state change without going through
    *  setElements/setPeers (e.g. animation tick with no position change). */
   public markDirty(): void {
+    this.renderDirty = true;
+  }
+
+  public markAllElementsDirty(): void {
+    this.gpuStage?.invalidateAll();
+    this.textLayoutCache.clear();
+    for (const id of this.elements.keys()) {
+      this.dirtyElementIds.add(id);
+    }
     this.renderDirty = true;
   }
 
@@ -2324,22 +2334,9 @@ export class CanvasEngine implements CanvasController {
     e.preventDefault();
     if (!e.dataTransfer || !e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
     const file = e.dataTransfer.files[0];
-    if (!file.type.startsWith('image/')) return;
-
-    const reader = new FileReader();
-    reader.onload = (loadEvt) => {
-      const dataUrl = loadEvt.target?.result as string;
-      if (dataUrl) {
-        const rect = this.canvas.getBoundingClientRect();
-        const world = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-        window.dispatchEvent(
-          new CustomEvent('insert-image-element', {
-            detail: { x: world.x, y: world.y, imageUrl: dataUrl, caption: file.name }
-          })
-        );
-      }
-    };
-    reader.readAsDataURL(file);
+    const rect = this.canvas.getBoundingClientRect();
+    const world = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    this.callbacks.onFileDrop?.(file, world.x, world.y);
   }
 
   private getConnectorAnchors(conn: CanvasElement): { fromX: number; fromY: number; toX: number; toY: number } | null {

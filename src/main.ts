@@ -2,7 +2,8 @@ import { CRDTStore } from './store/crdt';
 import { CanvasEngine } from './canvas/controller';
 import { CollaborativeToolbar } from './components/toolbar';
 import { PropertyInspector } from './components/propertyInspector';
-import { StudioRail } from './components/studioRail';
+import { StudioRail, type UploadedMediaAsset } from './components/studioRail';
+import { showAlert } from './components/studioModal';
 import { TelemetryHUD } from './components/telemetry';
 import { SyncDebuggerDrawer } from './components/syncDebugger';
 import { WorkflowEngine } from './workflow/engine';
@@ -14,6 +15,9 @@ import { PresentationMode } from './components/presentationMode';
 import { AIAssistant } from './ai/assistant';
 import { AiDrawer } from './components/aiDrawer';
 import { ExportImportManager } from './utils/exportImport';
+import { processAndUploadImage } from './utils/mediaPipeline';
+import { CURATED_FONTS, matchCuratedFont } from './utils/fonts';
+import { placeTemplate, TEMPLATES_GALLERY } from './templates/gallery';
 import type { ElementType, UserPresence } from './types/canvas';
 
 interface AppInstance {
@@ -40,6 +44,7 @@ class CollaborativeCanvasApp {
   private aiDrawer!: AiDrawer;
   private studioRail: StudioRail | null = null;
   private propertyInspector: PropertyInspector | null = null;
+  private activeFontFamily: string = CURATED_FONTS[0].family;
 
   private isDualMode = false;
   private activeClient: 'primary' | 'secondary' = 'primary';
@@ -169,9 +174,18 @@ class CollaborativeCanvasApp {
         this.primaryApp?.toolbar.setTool('select');
         this.studioRail?.setTool('select');
       },
+      onFileDrop: (file, worldX, worldY) => {
+        void this.handleImageFileUpload(this.primaryApp, file, { x: worldX, y: worldY });
+      },
       onSelectionChange: (selectedIds) => {
         this.primaryApp?.toolbar.updateSelectionState(selectedIds.length > 0, selectedIds.length);
         this.propertyInspector?.updateSelection(selectedIds);
+        const selEl = selectedIds.length > 0 ? store.getAllElements().get(selectedIds[0]) : undefined;
+        if (selEl?.fontFamily) {
+          this.studioRail?.setFont(selEl.fontFamily);
+        } else {
+          this.studioRail?.setFont(this.activeFontFamily);
+        }
         this.collabUi?.setActiveElement(selectedIds[0] || null);
       }
     });
@@ -334,17 +348,32 @@ class CollaborativeCanvasApp {
         this.showToast(on ? 'Minimap Enabled' : 'Minimap Hidden', 'info');
       },
       onExportPNG: async () => {
-        const url = await engine.exportToPNG();
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `canvas_export_${Date.now()}.png`;
-        a.click();
-        this.showToast('Canvas Exported to PNG', 'success');
+        toolbar.setExportBusy(true, 'Exporting PNG...');
+        try {
+          const elements = Array.from(store.getAllElements().values());
+          const blob = await ExportImportManager.exportToPNGAsync(elements);
+          ExportImportManager.triggerDownload(blob, `canvas_export_${Date.now()}.png`, 'image/png');
+          this.showToast('Canvas Exported to PNG', 'success');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to export PNG.';
+          await showAlert({ title: 'PNG Export Failed', message: msg, tone: 'danger' });
+        } finally {
+          toolbar.setExportBusy(false);
+        }
       },
-      onExportSVG: () => {
-        const svg = ExportImportManager.exportToSVG(Array.from(store.getAllElements().values()));
-        ExportImportManager.triggerDownload(svg, `canvas_vector_${Date.now()}.svg`, 'image/svg+xml');
-        this.showToast('Canvas Exported to SVG Vector', 'success');
+      onExportSVG: async () => {
+        toolbar.setExportBusy(true, 'Exporting SVG...');
+        try {
+          const elements = Array.from(store.getAllElements().values());
+          const blob = await ExportImportManager.exportToSVGAsync(elements);
+          ExportImportManager.triggerDownload(blob, `canvas_vector_${Date.now()}.svg`, 'image/svg+xml');
+          this.showToast('Canvas Exported to SVG Vector', 'success');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to export SVG.';
+          await showAlert({ title: 'SVG Export Failed', message: msg, tone: 'danger' });
+        } finally {
+          toolbar.setExportBusy(false);
+        }
       },
       onExportPDF: () => {
         window.print();
@@ -354,10 +383,18 @@ class CollaborativeCanvasApp {
         ExportImportManager.triggerDownload(md, `canvas_notes_${Date.now()}.md`, 'text/markdown');
         this.showToast('Notes Exported to Markdown', 'success');
       },
-      onExportJSON: () => {
-        const json = ExportImportManager.exportToJSON(store);
-        ExportImportManager.triggerDownload(json, `canvas_board_${Date.now()}.json`, 'application/json');
-        this.showToast('Board Exported to JSON', 'success');
+      onExportJSON: async () => {
+        toolbar.setExportBusy(true, 'Exporting JSON...');
+        try {
+          const blob = await ExportImportManager.exportToJSONAsync(store);
+          ExportImportManager.triggerDownload(blob, `canvas_board_${Date.now()}.json`, 'application/json');
+          this.showToast('Board Exported to JSON', 'success');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to export JSON v2.';
+          await showAlert({ title: 'JSON Export Failed', message: msg, tone: 'danger' });
+        } finally {
+          toolbar.setExportBusy(false);
+        }
       },
       onExportCSV: () => {
         const csv = ExportImportManager.exportTasksToCSV(Array.from(store.getAllElements().values()));
@@ -510,6 +547,55 @@ class CollaborativeCanvasApp {
           toolbar.setColor(color);
           const selIds = engine.getSelectedIds();
           selIds.forEach((id) => store.updateElementColor(id, color));
+        },
+        onSelectTemplate: (templateKey) => {
+          const createdIds = placeTemplate(templateKey, store, engine.getCamera());
+          if (createdIds.length > 0) {
+            const elements = store.getAllElements();
+            engine.patchElements(elements, new Set(createdIds));
+            this.propertyInspector?.setElementsMap(elements);
+            const selectableIds = createdIds.filter((id) => elements.get(id)?.type !== 'connector');
+            engine.setSelectedIds(selectableIds);
+            const title = TEMPLATES_GALLERY[templateKey]?.title || templateKey;
+            this.showToast(`Placed "${title}" template (Ctrl+Z to undo)`, 'success');
+          }
+        },
+        onSelectFont: (fontFamily) => {
+          this.activeFontFamily = fontFamily;
+          this.studioRail?.setFont(fontFamily);
+          const selIds = engine.getSelectedIds();
+          const all = store.getAllElements();
+          const targets = selIds.filter((id) => {
+            const el = all.get(id);
+            return el && !el.deleted && el.type !== 'connector' && el.type !== 'image';
+          });
+          const label = matchCuratedFont(fontFamily).name;
+          if (targets.length > 0) {
+            store.stopCapturing();
+            store.transact(() => {
+              for (const id of targets) {
+                store.updateElement(id, { fontFamily });
+              }
+            }, store.localOrigin);
+            this.showToast(`Applied ${label} font`, 'success');
+          } else {
+            this.showToast(`Active font set to ${label}`, 'info');
+          }
+        },
+        onSelectMediaFile: (file) => {
+          void this.handleImageFileUpload(this.getActiveApp(), file);
+        },
+        onSelectMediaAsset: (asset: UploadedMediaAsset) => {
+          const app = this.getActiveApp();
+          this.insertUploadedImageElement(
+            app,
+            asset.url,
+            asset.width,
+            asset.height,
+            asset.name,
+            app.engine.getCamera()
+          );
+          this.showToast(`Placed "${asset.name}" onto canvas`, 'success');
         }
       });
     }
@@ -520,6 +606,15 @@ class CollaborativeCanvasApp {
     engine.init(mainContainer);
     engine.setLocalUser(userNameParam, '#3b82f6');
 
+    if (typeof document !== 'undefined' && document.fonts) {
+      void document.fonts.ready.then(() => {
+        engine.markAllElementsDirty();
+      });
+      document.fonts.addEventListener?.('loadingdone', () => {
+        engine.markAllElementsDirty();
+      });
+    }
+
     document.getElementById('btnFitFooter')?.addEventListener('click', () => {
       engine.fitToContent();
       this.showToast('Framed whole process to screen', 'info');
@@ -528,7 +623,15 @@ class CollaborativeCanvasApp {
     // Bind Yjs changes to Engine incrementally (O(changed) per frame instead of full rebuild)
     store.onElementsChange((elements, changedIds, removedIds) => {
       engine.patchElements(elements, changedIds, removedIds);
-      this.propertyInspector?.refreshFromStore();
+      this.propertyInspector?.setElementsMap(elements);
+      this.studioRail?.syncMediaAssetsFromElements(elements);
+      const selId = engine.getSelectedId();
+      if (selId) {
+        const selEl = elements.get(selId);
+        if (selEl?.fontFamily) {
+          this.studioRail?.setFont(selEl.fontFamily);
+        }
+      }
       if (this.primaryApp.activeEditingId && !elements.has(this.primaryApp.activeEditingId)) {
         this.closeTextEditor(this.primaryApp);
       }
@@ -550,16 +653,6 @@ class CollaborativeCanvasApp {
       app.store.createElement('connector', 0, 0, '', '#60a5fa', 0, 0, fromId, toId);
       app.engine.setTool('select');
       if (app === this.primaryApp) toolbar.setTool('select');
-    });
-
-    window.addEventListener('insert-image-element', (e: Event) => {
-      const { x, y, imageUrl, caption } = (e as CustomEvent).detail;
-      const app = this.getActiveApp();
-      app.store.createElement('image', x, y, caption || 'Image', '#ffffff', 280, 200, undefined, undefined, {
-        imageUrl,
-        imageCaption: caption
-      });
-      this.showToast('Image inserted onto canvas', 'success');
     });
 
     engine.onCameraChange(() => {
@@ -657,12 +750,127 @@ class CollaborativeCanvasApp {
       defaultText,
       color,
       type === 'circle' ? 140 : type === 'frame' ? 480 : 220,
-      type === 'circle' ? 140 : type === 'frame' ? 320 : 120
+      type === 'circle' ? 140 : type === 'frame' ? 320 : 120,
+      undefined,
+      undefined,
+      { fontFamily: this.activeFontFamily }
     );
     engine.setSelectedId(id);
     engine.setTool('select');
     this.primaryApp.toolbar.setTool('select');
     this.studioRail?.setTool('select');
+  }
+
+  private isValidRasterImageFile(file: File): boolean {
+    if (!file || file.size <= 0) return false;
+    if (file.type) {
+      return /^image\/(png|jpeg|jpg|webp|gif|bmp|avif)$/i.test(file.type);
+    }
+    return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name || '');
+  }
+
+  private computeInitialImageDisplaySize(
+    naturalWidth: number,
+    naturalHeight: number,
+    maxEdge: number = 420
+  ): { width: number; height: number } {
+    if (!Number.isFinite(naturalWidth) || !Number.isFinite(naturalHeight) || naturalWidth <= 0 || naturalHeight <= 0) {
+      return { width: 320, height: 220 };
+    }
+    const longest = Math.max(naturalWidth, naturalHeight);
+    if (longest <= maxEdge) {
+      return { width: Math.round(naturalWidth), height: Math.round(naturalHeight) };
+    }
+    const scale = maxEdge / longest;
+    return {
+      width: Math.max(1, Math.round(naturalWidth * scale)),
+      height: Math.max(1, Math.round(naturalHeight * scale))
+    };
+  }
+
+  private insertUploadedImageElement(
+    app: AppInstance,
+    url: string,
+    naturalWidth: number,
+    naturalHeight: number,
+    caption: string,
+    centerWorld: { x: number; y: number }
+  ): string {
+    const { width, height } = this.computeInitialImageDisplaySize(naturalWidth, naturalHeight, 420);
+    const x = Math.round(centerWorld.x - width / 2);
+    const y = Math.round(centerWorld.y - height / 2);
+
+    let createdId = '';
+    app.store.stopCapturing();
+    app.store.transact(() => {
+      createdId = app.store.createElement(
+        'image',
+        x,
+        y,
+        caption || 'Image',
+        '#ffffff',
+        width,
+        height,
+        undefined,
+        undefined,
+        {
+          imageUrl: url,
+          imageCaption: caption
+        }
+      );
+    }, app.store.localOrigin);
+    app.store.stopCapturing();
+
+    const elements = app.store.getAllElements();
+    app.engine.patchElements(elements, new Set([createdId]));
+    if (app === this.primaryApp) {
+      this.propertyInspector?.setElementsMap(elements);
+    }
+    app.engine.setSelectedId(createdId);
+    app.engine.setTool('select');
+    app.toolbar.setTool('select');
+    if (app === this.primaryApp) {
+      this.studioRail?.setTool('select');
+    }
+    return createdId;
+  }
+
+  private async handleImageFileUpload(
+    app: AppInstance,
+    file: File,
+    targetCenterWorld?: { x: number; y: number }
+  ): Promise<void> {
+    if (!this.isValidRasterImageFile(file)) {
+      await showAlert({
+        title: 'Unsupported Image File',
+        message: `"${file?.name || 'Selected file'}" is not a supported raster image (PNG, JPEG, WebP, GIF, BMP, or AVIF).`,
+        tone: 'danger'
+      });
+      return;
+    }
+
+    this.studioRail?.setMediaUploading(true, `Optimizing ${file.name} to WebP...`);
+    try {
+      const uploaded = await processAndUploadImage(file);
+      const center = targetCenterWorld ?? app.engine.getCamera();
+      this.insertUploadedImageElement(app, uploaded.url, uploaded.width, uploaded.height, file.name, center);
+      this.studioRail?.addMediaAsset({
+        url: uploaded.url,
+        name: file.name,
+        width: uploaded.width,
+        height: uploaded.height
+      });
+      this.showToast(`Uploaded "${file.name}" (${uploaded.width}×${uploaded.height} WebP)`, 'success');
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Unexpected upload error.';
+      await showAlert({
+        title: 'Image Upload Failed',
+        message: `Could not process and upload "${file.name}": ${detail}`,
+        tone: 'danger'
+      });
+    } finally {
+      this.studioRail?.setMediaUploading(false);
+    }
   }
 
   private openTextEditor(app: AppInstance, id: string): void {
@@ -801,6 +1009,11 @@ class CollaborativeCanvasApp {
       onCreateConnector: (fromId, toId) => {
         store.createElement('connector', 0, 0, '', '#ec4899', 0, 0, fromId, toId);
         engine.setTool('select');
+      },
+      onFileDrop: (file, worldX, worldY) => {
+        if (this.secondaryApp) {
+          void this.handleImageFileUpload(this.secondaryApp, file, { x: worldX, y: worldY });
+        }
       },
       onSelectionChange: (selectedIds) => {
         store.updateCursor(

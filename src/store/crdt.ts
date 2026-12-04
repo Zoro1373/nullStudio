@@ -450,6 +450,16 @@ export class CRDTStore {
     }
   }
 
+  private validateImageUrl(url: unknown, elementType?: string): void {
+    if (typeof url !== 'string') return;
+    const trimmed = url.trim();
+    if (/^data:/i.test(trimmed) || /;base64,/i.test(trimmed)) {
+      throw new Error(
+        `[CRDTStore] Inline data/base64 image URLs are not allowed${elementType ? ` for "${elementType}"` : ''}. Upload via /api/upload instead.`
+      );
+    }
+  }
+
   // --- Element CRUD with Y.Text & Locked Soft-Tombstone Policy ---
   public createElement(
     type: ElementType,
@@ -463,6 +473,10 @@ export class CRDTStore {
     toId?: string,
     extraProps: Partial<CanvasElement> = {}
   ): string {
+    const rawImageUrl = extraProps.imageUrl ?? (extraProps as { src?: unknown }).src;
+    if (rawImageUrl !== undefined) {
+      this.validateImageUrl(rawImageUrl, type);
+    }
     const id = 'el_' + Date.now() + '_' + nanoid(6);
     const chosenColor = color || PALETTE[Math.floor(Math.random() * PALETTE.length)];
     const zIndex = this.elements.size + 1;
@@ -520,6 +534,11 @@ export class CRDTStore {
   public updateElement(id: string, updates: Partial<CanvasElement>): void {
     const nested = this.elements.get(id);
     if (!nested) return;
+
+    const rawImageUrl = updates.imageUrl ?? (updates as { src?: unknown }).src;
+    if (rawImageUrl !== undefined) {
+      this.validateImageUrl(rawImageUrl, String(nested.get('type') || updates.type || 'image'));
+    }
 
     this.ydoc.transact(() => {
       Object.entries(updates).forEach(([key, val]) => {
@@ -723,7 +742,15 @@ export class CRDTStore {
         if (src.get('opacity')) dup.set('opacity', src.get('opacity'));
         if (src.get('borderStyle')) dup.set('borderStyle', src.get('borderStyle'));
         if (src.get('borderColor')) dup.set('borderColor', src.get('borderColor'));
-        if (src.get('imageUrl')) dup.set('imageUrl', src.get('imageUrl'));
+        const srcImageUrl = src.get('imageUrl');
+        if (
+          typeof srcImageUrl === 'string' &&
+          srcImageUrl.trim().length > 0 &&
+          !/^data:/i.test(srcImageUrl.trim()) &&
+          !/;base64,/i.test(srcImageUrl)
+        ) {
+          dup.set('imageUrl', srcImageUrl);
+        }
 
         this.elements.set(newId, dup);
       });
