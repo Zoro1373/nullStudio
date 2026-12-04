@@ -1,14 +1,24 @@
 import { defineConfig } from 'vite';
+import { fileURLToPath, URL } from 'node:url';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url))
+    }
+  },
   plugins: [
+    react(),
+    tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
       manifest: {
-        name: 'Collaborative Canvas',
-        short_name: 'CollabCanvas',
+        name: 'NullStudio',
+        short_name: 'NullStudio',
         description: 'High-Performance Offline-First Collaborative Canvas with CRDT & Telemetry',
         theme_color: '#0f172a',
         background_color: '#080c16',
@@ -28,7 +38,7 @@ export default defineConfig({
         clientsClaim: true,
         skipWaiting: true,
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/socket\.io\//, /^ws:/, /^wss:/]
+        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/ws(\/|$)/, /^\/socket\.io\//, /^ws:/, /^wss:/]
       }
     })
   ],
@@ -50,6 +60,12 @@ export default defineConfig({
       '/uploads': {
         target: 'http://localhost:3000',
         changeOrigin: true
+      },
+      '/ws': {
+        target: 'ws://localhost:3000',
+        ws: true,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ws/, '')
       }
     }
   }
