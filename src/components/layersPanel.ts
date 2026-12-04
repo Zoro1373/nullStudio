@@ -1,5 +1,6 @@
 import type { CRDTStore } from '../store/crdt';
 import type { CanvasElement } from '../types/canvas';
+import { escapeHtml } from '../utils/sanitize';
 
 export interface LayersPanelCallbacks {
   onSelectElement?: (id: string) => void;
@@ -104,23 +105,27 @@ export class LayersPanel {
         .map((el) => {
         const typeIcon = this.getTypeIcon(el.type);
         const title = el.text ? el.text.slice(0, 32) : `Untitled ${el.type}`;
+        const safeId = escapeHtml(el.id);
+        const safeColor = escapeHtml(el.color || '#fef08a');
+        const safeTitleAttr = escapeHtml(el.text || el.type);
+        const safeTitle = escapeHtml(title);
         return `
-        <div class="layer-item ${el.locked ? 'locked' : ''} ${el.hidden ? 'hidden-layer' : ''}" data-layer-id="${el.id}">
+        <div class="layer-item ${el.locked ? 'locked' : ''} ${el.hidden ? 'hidden-layer' : ''}" data-layer-id="${safeId}">
           <div class="layer-item-left">
             <span class="layer-drag-handle">⠿</span>
             <span class="layer-type-icon">${typeIcon}</span>
-            <span class="layer-color-dot" style="background:${el.color}"></span>
-            <span class="layer-name" title="${el.text || el.type}">${title}</span>
+            <span class="layer-color-dot" style="background:${safeColor}"></span>
+            <span class="layer-name" title="${safeTitleAttr}">${safeTitle}</span>
           </div>
           <div class="layer-item-actions">
-            <button class="btn-layer-action btn-lock-toggle" data-layer-id="${el.id}" title="${el.locked ? 'Unlock' : 'Lock'}">
+            <button class="btn-layer-action btn-lock-toggle" data-layer-id="${safeId}" title="${el.locked ? 'Unlock' : 'Lock'}">
               ${el.locked ? '🔒' : '🔓'}
             </button>
-            <button class="btn-layer-action btn-hide-toggle" data-layer-id="${el.id}" title="${el.hidden ? 'Show' : 'Hide'}">
+            <button class="btn-layer-action btn-hide-toggle" data-layer-id="${safeId}" title="${el.hidden ? 'Show' : 'Hide'}">
               ${el.hidden ? '👁️‍🗨️' : '👁️'}
             </button>
-            <button class="btn-layer-action btn-bring-front" data-layer-id="${el.id}" title="Bring to Front">↑</button>
-            <button class="btn-layer-action btn-send-back" data-layer-id="${el.id}" title="Send to Back">↓</button>
+            <button class="btn-layer-action btn-bring-front" data-layer-id="${safeId}" title="Bring to Front">↑</button>
+            <button class="btn-layer-action btn-send-back" data-layer-id="${safeId}" title="Send to Back">↓</button>
           </div>
         </div>
       `;

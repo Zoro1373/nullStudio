@@ -7,6 +7,7 @@ import type {
   ActivityItem,
   AppNotification
 } from '../types/canvas';
+import { escapeHtml } from '../utils/sanitize';
 
 export interface CollaborationUiCallbacks {
   onSelectElement?: (id: string) => void;
@@ -147,8 +148,8 @@ export class CollaborationUi {
           </div>
         `
             : `
-          <div class="element-preview-banner" style="border-left: 4px solid ${el.color};">
-            <strong>${el.type.toUpperCase()}:</strong> ${el.text ? el.text.slice(0, 60) : '(empty)'}
+          <div class="element-preview-banner" style="border-left: 4px solid ${escapeHtml(el.color)};">
+            <strong>${escapeHtml(el.type.toUpperCase())}:</strong> ${escapeHtml(el.text ? el.text.slice(0, 60) : '(empty)')}
           </div>
 
           <div class="comments-stream">
@@ -161,17 +162,17 @@ export class CollaborationUi {
                 <div class="comment-card ${c.resolved ? 'resolved' : ''}">
                   <div class="comment-header">
                     <div class="comment-author">
-                      <span class="author-dot" style="background:${c.authorColor}"></span>
-                      <strong>${c.authorName}</strong>
+                      <span class="author-dot" style="background:${escapeHtml(c.authorColor)}"></span>
+                      <strong>${escapeHtml(c.authorName)}</strong>
                     </div>
                     <div class="comment-meta">
                       <span class="comment-time">${new Date(c.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                      <button class="btn-resolve-toggle" data-comment-id="${c.id}">
+                      <button class="btn-resolve-toggle" data-comment-id="${escapeHtml(c.id)}">
                         ${c.resolved ? '✓ Resolved' : 'Mark Resolved'}
                       </button>
                     </div>
                   </div>
-                  <div class="comment-text">${c.text}</div>
+                  <div class="comment-text">${escapeHtml(c.text)}</div>
                   
                   <!-- Replies -->
                   ${
@@ -182,8 +183,8 @@ export class CollaborationUi {
                         .map(
                           (r) => `
                         <div class="reply-item">
-                          <span class="author-dot" style="background:${r.authorColor}"></span>
-                          <strong>${r.authorName}:</strong> <span>${r.text}</span>
+                          <span class="author-dot" style="background:${escapeHtml(r.authorColor)}"></span>
+                          <strong>${escapeHtml(r.authorName)}:</strong> <span>${escapeHtml(r.text)}</span>
                         </div>
                       `
                         )
@@ -195,8 +196,8 @@ export class CollaborationUi {
 
                   <!-- Reply input -->
                   <div class="reply-input-box">
-                    <input type="text" class="input-reply" placeholder="Reply to ${c.authorName}..." data-reply-to="${c.id}" />
-                    <button class="btn-send-reply" data-comment-id="${c.id}">Reply</button>
+                    <input type="text" class="input-reply" placeholder="Reply to ${escapeHtml(c.authorName)}..." data-reply-to="${escapeHtml(c.id)}" />
+                    <button class="btn-send-reply" data-comment-id="${escapeHtml(c.id)}">Reply</button>
                   </div>
                 </div>
               `
@@ -298,7 +299,7 @@ export class CollaborationUi {
               <span class="badge-active-vote">● Active Session</span>
               <button id="btnEndVoting" class="btn-danger-sm">End Session</button>
             </div>
-            <h4 class="mt-2">${session.title}</h4>
+            <h4 class="mt-2">${escapeHtml(session.title)}</h4>
             <p class="text-dim">Max ${session.maxVotesPerUser} votes per person. Click + on any card to vote.</p>
           </div>
 
@@ -313,7 +314,7 @@ export class CollaborationUi {
                 <div class="leaderboard-item ${idx === 0 ? 'leaderboard-winner' : ''}">
                   <span class="rank-badge">${idx === 0 ? '👑' : '#' + (idx + 1)}</span>
                   <div class="rank-info">
-                    <strong>${r.el.text.slice(0, 45) || 'Idea node'}</strong>
+                    <strong>${escapeHtml(r.el.text.slice(0, 45) || 'Idea node')}</strong>
                     <div class="rank-bar-bg">
                       <div class="rank-bar-fill" style="width: ${Math.min(100, (r.count / Math.max(1, rankings[0].count)) * 100)}%;"></div>
                     </div>
@@ -337,14 +338,15 @@ export class CollaborationUi {
               const votesObj = el.votes || {};
               const userVotes = votesObj[this.store.userName] || 0;
               const totalVotes = Object.values(votesObj).reduce((a, b) => a + b, 0);
+              const safeId = escapeHtml(el.id);
               return `
-              <div class="vote-item-card" style="border-left: 3px solid ${el.color}">
-                <div class="vote-item-text">${el.text.slice(0, 50) || el.type}</div>
+              <div class="vote-item-card" style="border-left: 3px solid ${escapeHtml(el.color)}">
+                <div class="vote-item-text">${escapeHtml(el.text.slice(0, 50) || el.type)}</div>
                 <div class="vote-item-controls">
                   <span class="total-vote-tag">${totalVotes} total</span>
-                  <button class="btn-vote-step btn-vote-minus" data-el-id="${el.id}" ${userVotes <= 0 ? 'disabled' : ''}>-</button>
+                  <button class="btn-vote-step btn-vote-minus" data-el-id="${safeId}" ${userVotes <= 0 ? 'disabled' : ''}>-</button>
                   <span class="user-vote-number">${userVotes}</span>
-                  <button class="btn-vote-step btn-vote-plus" data-el-id="${el.id}">+</button>
+                  <button class="btn-vote-step btn-vote-plus" data-el-id="${safeId}">+</button>
                 </div>
               </div>
             `;
@@ -415,7 +417,7 @@ export class CollaborationUi {
             <h5>Assign Task to Selected Node</h5>
             <div class="form-group mt-2">
               <label>Task Title:</label>
-              <input type="text" id="taskTitle" class="input-form" value="${task?.title || el.text.slice(0, 40)}" />
+              <input type="text" id="taskTitle" class="input-form" value="${escapeHtml(task?.title || el.text.slice(0, 40))}" />
             </div>
             <div class="form-row mt-2">
               <div class="form-col">
@@ -450,7 +452,7 @@ export class CollaborationUi {
               </div>
               <div class="form-col">
                 <label>Due Date:</label>
-                <input type="date" id="taskDueDate" class="input-form" value="${task?.dueDate || ''}" />
+                <input type="date" id="taskDueDate" class="input-form" value="${escapeHtml(task?.dueDate || '')}" />
               </div>
             </div>
             <button id="btnSaveTask" class="btn-primary w-100 mt-3">Save Task Assignment</button>
@@ -472,14 +474,14 @@ export class CollaborationUi {
               : allElements
                   .map(
                     (item) => `
-                <div class="backlog-task-item status-${item.task?.status}">
+                <div class="backlog-task-item status-${escapeHtml(item.task?.status || 'todo')}">
                   <div class="backlog-task-header">
-                    <strong>${item.task?.title || item.text.slice(0, 30)}</strong>
-                    <span class="badge-priority priority-${item.task?.priority}">${item.task?.priority}</span>
+                    <strong>${escapeHtml(item.task?.title || item.text.slice(0, 30))}</strong>
+                    <span class="badge-priority priority-${escapeHtml(item.task?.priority || 'medium')}">${escapeHtml(item.task?.priority || 'medium')}</span>
                   </div>
                   <div class="backlog-task-footer">
-                    <span>👤 ${item.task?.assignee || 'Unassigned'}</span>
-                    <span class="badge-status">${item.task?.status}</span>
+                    <span>👤 ${escapeHtml(item.task?.assignee || 'Unassigned')}</span>
+                    <span class="badge-status">${escapeHtml(item.task?.status || 'todo')}</span>
                   </div>
                 </div>
               `
@@ -538,10 +540,10 @@ export class CollaborationUi {
                 <div class="event-icon">${this.getActionIcon(act.action)}</div>
                 <div class="event-details">
                   <div class="event-header">
-                    <span class="event-user" style="color:${act.userColor}">${act.userName}</span>
+                    <span class="event-user" style="color:${escapeHtml(act.userColor)}">${escapeHtml(act.userName)}</span>
                     <span class="event-time">${new Date(act.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                   </div>
-                  <div class="event-text">${act.details}</div>
+                  <div class="event-text">${escapeHtml(act.details)}</div>
                 </div>
               </div>
             `
@@ -575,10 +577,10 @@ export class CollaborationUi {
               (n) => `
             <div class="notif-card ${n.read ? 'read' : 'unread'}">
               <div class="notif-header">
-                <strong>${n.title}</strong>
+                <strong>${escapeHtml(n.title)}</strong>
                 <span class="notif-time">${new Date(n.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
               </div>
-              <div class="notif-msg">${n.message}</div>
+              <div class="notif-msg">${escapeHtml(n.message)}</div>
             </div>
           `
             )

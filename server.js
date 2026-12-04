@@ -1,6 +1,8 @@
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const fsPromises = require('fs/promises');
+const crypto = require('crypto');
 const url = require('url');
 const WebSocket = require('ws');
 const Y = require('yjs');
@@ -12,11 +14,14 @@ const PUBLIC_DIR = path.join(__dirname, 'dist');
 const FALLBACK_DIR = __dirname;
 const DATA_DIR = path.join(__dirname, 'data');
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
 // Ensure storage directories exist
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 // Room Store with RBAC & Metadata
 let roomsMetadata = {};
@@ -152,10 +157,50 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
   '.ico': 'image/x-icon',
   '.pdf': 'application/pdf',
   '.bin': 'application/octet-stream'
 };
+
+const ALLOWED_IMAGE_MIME_TYPES = {
+  'image/webp': '.webp',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif'
+};
+
+function readBinaryBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let rejected = false;
+
+    req.on('data', (chunk) => {
+      if (rejected) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        rejected = true;
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!rejected) {
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    req.on('error', (err) => {
+      if (!rejected) reject(err);
+    });
+  });
+}
 
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -211,6 +256,94 @@ const server = http.createServer(async (req, res) => {
       uptime: process.uptime(),
       serverTime: new Date().toISOString()
     });
+  }
+
+  // 1.5 Binary Media Upload & Safe Static Serving
+  if (pathname === '/api/upload' && req.method === 'POST') {
+    const contentType = String(req.headers['content-type'] || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const ext = ALLOWED_IMAGE_MIME_TYPES[contentType];
+    if (!ext) {
+      req.resume();
+      return sendJson(res, 415, {
+        error: 'Unsupported media type. Allowed: image/webp, image/png, image/jpeg, image/gif'
+      });
+    }
+
+    const declaredLen = Number(req.headers['content-length']);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_UPLOAD_BYTES) {
+      req.resume();
+      return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' });
+    }
+
+    try {
+      const buffer = await readBinaryBody(req, MAX_UPLOAD_BYTES);
+      if (!buffer || buffer.length === 0) {
+        return sendJson(res, 400, { error: 'Empty upload body' });
+      }
+
+      const filename = `${crypto.randomUUID()}${ext}`;
+      const destPath = path.join(UPLOADS_DIR, filename);
+      await fsPromises.writeFile(destPath, buffer);
+
+      return sendJson(res, 201, { url: `/uploads/${filename}` });
+    } catch (e) {
+      if (e && e.statusCode === 413) {
+        return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' });
+      }
+      return sendJson(res, 500, { error: e.message || 'Upload failed' });
+    }
+  }
+
+  if (pathname.startsWith('/uploads/') && req.method === 'GET') {
+    const rawRel = pathname.slice('/uploads/'.length);
+    let decodedRel;
+    try {
+      decodedRel = decodeURIComponent(rawRel);
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid upload filename' });
+    }
+
+    if (
+      !decodedRel ||
+      decodedRel.includes('/') ||
+      decodedRel.includes('\\') ||
+      decodedRel.includes('..') ||
+      decodedRel.includes('\0') ||
+      path.basename(decodedRel) !== decodedRel ||
+      !/^[a-zA-Z0-9._-]+$/.test(decodedRel)
+    ) {
+      return sendJson(res, 400, { error: 'Invalid upload filename' });
+    }
+
+    const resolvedUploads = path.resolve(UPLOADS_DIR);
+    const resolvedFile = path.resolve(UPLOADS_DIR, decodedRel);
+    if (!resolvedFile.startsWith(resolvedUploads + path.sep)) {
+      return sendJson(res, 400, { error: 'Invalid upload path' });
+    }
+
+    try {
+      const stats = await fsPromises.stat(resolvedFile);
+      if (!stats.isFile()) {
+        return sendJson(res, 404, { error: 'Uploaded file not found' });
+      }
+
+      const ext = path.extname(decodedRel).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': stats.size,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      fs.createReadStream(resolvedFile).pipe(res);
+      return;
+    } catch {
+      return sendJson(res, 404, { error: 'Uploaded file not found' });
+    }
   }
 
   // 2. Room Management & RBAC API

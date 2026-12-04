@@ -1,5 +1,6 @@
 import type { CRDTStore } from '../store/crdt';
 import type { SyncDebugState, ConflictRecord, SnapshotMeta } from '../types/canvas';
+import { escapeHtml } from '../utils/sanitize';
 
 export class SyncDebuggerDrawer {
   private container: HTMLElement;
@@ -216,12 +217,20 @@ export class SyncDebuggerDrawer {
       if (snapshots.length === 0) {
         snapshotListEl.innerHTML = '<div class="empty-state">No saved snapshots yet. Take one to scrub history.</div>';
       } else {
-        snapshotListEl.innerHTML = snapshots.map((s, idx) => `
+        snapshotListEl.innerHTML = snapshots.map((s) => `
           <div class="snapshot-row">
-            <span class="snapshot-label">${s.label}</span>
-            <button class="btn-micro-restore" onclick="window.dispatchEvent(new CustomEvent('restore-snapshot', { detail: { id: '${s.id}' } }))">Restore</button>
+            <span class="snapshot-label">${escapeHtml(s.label)}</span>
+            <button class="btn-micro-restore" data-snapshot-id="${escapeHtml(s.id)}">Restore</button>
           </div>
         `).join('');
+        snapshotListEl.querySelectorAll('.btn-micro-restore').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const snapId = btn.getAttribute('data-snapshot-id');
+            if (snapId) {
+              window.dispatchEvent(new CustomEvent('restore-snapshot', { detail: { id: snapId } }));
+            }
+          });
+        });
       }
     }
 
@@ -233,19 +242,35 @@ export class SyncDebuggerDrawer {
       if (conflicts.length === 0) {
         conflictListEl.innerHTML = '<div class="empty-state">No scalar conflicts. All properties converged cleanly.</div>';
       } else {
-        conflictListEl.innerHTML = conflicts.map(c => `
+        conflictListEl.innerHTML = conflicts.map(c => {
+          const safeId = escapeHtml(c.elementId);
+          const safeField = escapeHtml(c.field);
+          const safeWinning = escapeHtml(JSON.stringify(c.winning) ?? '');
+          const safeLosingJson = escapeHtml(JSON.stringify(c.losing) ?? '');
+          const safeLosingText = escapeHtml(String(c.losing ?? ''));
+          return `
           <div class="conflict-item">
             <div class="conflict-info">
               <span class="conflict-badge">COLLISION</span>
-              <span class="conflict-field">Property: <strong>${c.field}</strong> on #${c.elementId.slice(0, 8)}</span>
-              <span class="conflict-details">Converged: <code>${JSON.stringify(c.winning)}</code> | Local: <code>${JSON.stringify(c.losing)}</code></span>
+              <span class="conflict-field">Property: <strong>${safeField}</strong> on #${escapeHtml(c.elementId.slice(0, 8))}</span>
+              <span class="conflict-details">Converged: <code>${safeWinning}</code> | Local: <code>${safeLosingJson}</code></span>
             </div>
             <div class="conflict-actions">
-              <button class="btn-resolve-win" onclick="window.dispatchEvent(new CustomEvent('resolve-conflict', { detail: { id: '${c.elementId}', keepOther: false } }))">Keep Merged</button>
-              <button class="btn-resolve-lose" onclick="window.dispatchEvent(new CustomEvent('resolve-conflict', { detail: { id: '${c.elementId}', keepOther: true } }))">Keep Other (${c.losing})</button>
+              <button class="btn-resolve-win" data-conflict-id="${safeId}" data-keep-other="false">Keep Merged</button>
+              <button class="btn-resolve-lose" data-conflict-id="${safeId}" data-keep-other="true">Keep Other (${safeLosingText})</button>
             </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
+        conflictListEl.querySelectorAll('.btn-resolve-win, .btn-resolve-lose').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-conflict-id');
+            const keepOther = btn.getAttribute('data-keep-other') === 'true';
+            if (id) {
+              window.dispatchEvent(new CustomEvent('resolve-conflict', { detail: { id, keepOther } }));
+            }
+          });
+        });
       }
     }
 
@@ -256,9 +281,9 @@ export class SyncDebuggerDrawer {
       } else {
         mergeLogEl.innerHTML = this.currentState.mergeLog.slice(0, 20).map(m => `
           <div class="merge-log-row">
-            <span class="log-time">${new Date(m.timestamp).toLocaleTimeString().slice(0, 8)}</span>
-            <span class="log-origin">${m.remoteOrigin.slice(0, 10)}</span>
-            <span class="log-desc">mutated <strong>${m.field}</strong> on #${m.elementId.slice(0, 10)}</span>
+            <span class="log-time">${escapeHtml(new Date(m.timestamp).toLocaleTimeString().slice(0, 8))}</span>
+            <span class="log-origin">${escapeHtml(m.remoteOrigin.slice(0, 10))}</span>
+            <span class="log-desc">mutated <strong>${escapeHtml(m.field)}</strong> on #${escapeHtml(m.elementId.slice(0, 10))}</span>
           </div>
         `).join('');
       }

@@ -87,7 +87,8 @@ export class ExportImportManager {
   }
 
   /**
-   * Import from JSON
+   * Import from JSON with full ID remapping, connector endpoint rewriting,
+   * data/base64 image rejection, and single-transaction atomic Undo support.
    */
   public static importFromJSON(
     jsonStr: string,
@@ -100,38 +101,132 @@ export class ExportImportManager {
         return { success: false, importedCount: 0, error: 'Invalid file format: missing elements array' };
       }
 
-      if (replaceExisting) {
-        store.clearAll();
-      }
+      const isDisallowedImageUrl = (val: unknown): boolean => {
+        if (typeof val !== 'string') return false;
+        const trimmed = val.trim();
+        return /^data:/i.test(trimmed) || /;base64,/i.test(trimmed);
+      };
 
+      const activeElements = data.elements.filter(
+        (el: any) => el && typeof el === 'object' && !el.deleted
+      );
+      const nonConnectors = activeElements.filter((el: any) => el.type !== 'connector');
+      const connectors = activeElements.filter((el: any) => el.type === 'connector');
+
+      const idMap = new Map<string, string>();
+      const groupMap = new Map<string, string>();
       let count = 0;
+
+      store.stopCapturing();
       store.transact(() => {
-        data.elements.forEach((el: any) => {
-          if (!el.deleted) {
-            store.createElement(
-              el.type || 'sticky',
-              el.x || 0,
-              el.y || 0,
-              el.text || '',
-              el.color,
-              el.width || 220,
-              el.height || 140,
-              el.fromId,
-              el.toId,
-              {
-                task: el.task,
-                comments: el.comments,
-                reactions: el.reactions,
-                votes: el.votes,
-                rotation: el.rotation,
-                opacity: el.opacity,
-                locked: el.locked
-              }
+        if (replaceExisting) {
+          store.clearAll();
+        }
+
+        // Pass 1: Import all non-connector elements first and record oldId -> newId
+        for (const el of nonConnectors) {
+          const rawImageUrl = el.imageUrl ?? el.src;
+          let safeImageUrl: string | undefined = typeof el.imageUrl === 'string' ? el.imageUrl : undefined;
+
+          if (isDisallowedImageUrl(rawImageUrl)) {
+            console.warn(
+              `[ExportImportManager] Skipping disallowed data/base64 image URL on element "${el.id || '(unknown)'}".`
             );
-            count++;
+            if (el.type === 'image') {
+              continue;
+            }
+            safeImageUrl = undefined;
           }
-        });
-      });
+
+          let mappedGroupId: string | undefined;
+          if (typeof el.groupId === 'string' && el.groupId.length > 0) {
+            mappedGroupId = groupMap.get(el.groupId);
+            if (!mappedGroupId) {
+              mappedGroupId = `group_imp_${Date.now()}_${groupMap.size + 1}`;
+              groupMap.set(el.groupId, mappedGroupId);
+            }
+          }
+
+          const newId = store.createElement(
+            el.type || 'sticky',
+            Number.isFinite(el.x) ? el.x : 0,
+            Number.isFinite(el.y) ? el.y : 0,
+            typeof el.text === 'string' ? el.text : '',
+            el.color,
+            Number.isFinite(el.width) ? el.width : 220,
+            Number.isFinite(el.height) ? el.height : 140,
+            undefined,
+            undefined,
+            {
+              rotation: el.rotation,
+              opacity: el.opacity,
+              locked: el.locked,
+              groupId: mappedGroupId,
+              borderStyle: el.borderStyle,
+              borderWidth: el.borderWidth,
+              borderColor: el.borderColor,
+              fontSize: el.fontSize,
+              fontFamily: el.fontFamily,
+              textAlign: el.textAlign,
+              imageUrl: safeImageUrl,
+              imageCaption: el.imageCaption,
+              task: el.task,
+              workflowNode: el.workflowNode
+            }
+          );
+
+          if (typeof el.id === 'string' && el.id.length > 0) {
+            idMap.set(el.id, newId);
+          }
+          count++;
+        }
+
+        // Pass 2: Import connectors, rewriting fromId/toId via idMap and dropping dangling edges
+        for (const conn of connectors) {
+          const mappedFromId = typeof conn.fromId === 'string' ? idMap.get(conn.fromId) : undefined;
+          const mappedToId = typeof conn.toId === 'string' ? idMap.get(conn.toId) : undefined;
+
+          if (!mappedFromId || !mappedToId) {
+            console.warn(
+              `[ExportImportManager] Dropping connector "${conn.id || '(unknown)'}" because endpoint(s) were not found in idMap (fromId=${String(conn.fromId)}, toId=${String(conn.toId)}).`
+            );
+            continue;
+          }
+
+          if (isDisallowedImageUrl(conn.imageUrl ?? conn.src)) {
+            console.warn(
+              `[ExportImportManager] Stripping disallowed data/base64 image URL on connector "${conn.id || '(unknown)'}".`
+            );
+          }
+
+          const newConnId = store.createElement(
+            'connector',
+            Number.isFinite(conn.x) ? conn.x : 0,
+            Number.isFinite(conn.y) ? conn.y : 0,
+            typeof conn.text === 'string' ? conn.text : '',
+            conn.color || '#60a5fa',
+            Number.isFinite(conn.width) ? conn.width : 0,
+            Number.isFinite(conn.height) ? conn.height : 0,
+            mappedFromId,
+            mappedToId,
+            {
+              connectorType: conn.connectorType,
+              connectorStyle: conn.connectorStyle,
+              connectorLabel: conn.connectorLabel,
+              arrowStart: conn.arrowStart,
+              arrowEnd: conn.arrowEnd,
+              opacity: conn.opacity,
+              locked: conn.locked
+            }
+          );
+
+          if (typeof conn.id === 'string' && conn.id.length > 0) {
+            idMap.set(conn.id, newConnId);
+          }
+          count++;
+        }
+      }, store.localOrigin);
+      store.stopCapturing();
 
       return { success: true, importedCount: count };
     } catch (e: any) {

@@ -2,6 +2,7 @@ import type { CRDTStore } from '../store/crdt';
 import type { AIAssistant, BoardSummaryResult, DuplicateGroup } from '../ai/assistant';
 import type { TaskData } from '../types/canvas';
 import { ExportImportManager } from '../utils/exportImport';
+import { escapeHtml } from '../utils/sanitize';
 
 export interface AiDrawerCallbacks {
   onShowToast: (msg: string, type?: 'info' | 'success' | 'danger') => void;
@@ -174,8 +175,8 @@ export class AiDrawer {
             ${clusters
               .map(
                 (c) => `
-              <div class="cluster-summary-badge" style="border-left: 4px solid ${c.color}">
-                <strong>${c.name}</strong>: ${c.elementIds.length} notes
+              <div class="cluster-summary-badge" style="border-left: 4px solid ${escapeHtml(c.color)}">
+                <strong>${escapeHtml(c.name)}</strong>: ${c.elementIds.length} notes
               </div>
             `
               )
@@ -204,8 +205,8 @@ export class AiDrawer {
               <div class="duplicate-card">
                 <div class="duplicate-score">Similarity: ${d.similarityScore}%</div>
                 <div class="duplicate-pair">
-                  <div><strong>Note A:</strong> ${d.originalText}</div>
-                  <div class="mt-1"><strong>Note B:</strong> ${d.duplicateText}</div>
+                  <div><strong>Note A:</strong> ${escapeHtml(d.originalText)}</div>
+                  <div class="mt-1"><strong>Note B:</strong> ${escapeHtml(d.duplicateText)}</div>
                 </div>
                 <div class="duplicate-actions mt-2">
                   <button class="btn-merge-duplicate" data-dup-index="${idx}">Combine Notes</button>
@@ -248,9 +249,9 @@ export class AiDrawer {
               .map(
                 (t) => `
               <div class="task-approval-card">
-                <strong>${t.title}</strong>
+                <strong>${escapeHtml(t.title || '')}</strong>
                 <div class="task-meta-line">
-                  <span>Priority: ${t.priority}</span> &bull; <span>Assignee: ${t.assignee}</span>
+                  <span>Priority: ${escapeHtml(t.priority)}</span> &bull; <span>Assignee: ${escapeHtml(t.assignee || 'Unassigned')}</span>
                 </div>
               </div>
             `
@@ -280,19 +281,19 @@ export class AiDrawer {
     container.innerHTML = `
       <div class="summary-results-card">
         <h5>Executive Summary</h5>
-        <p class="summary-lead">${summary.executiveSummary}</p>
+        <p class="summary-lead">${escapeHtml(summary.executiveSummary)}</p>
 
         <h6 class="mt-3">Key Decisions</h6>
-        <ul>${summary.keyDecisions.map((d) => `<li>${d}</li>`).join('')}</ul>
+        <ul>${summary.keyDecisions.map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>
 
         <h6 class="mt-3">Action Items</h6>
-        <ul>${summary.actionItems.map((a) => `<li><strong>${a.title}</strong> (${a.owner || 'Unassigned'}) [${a.priority}]</li>`).join('')}</ul>
+        <ul>${summary.actionItems.map((a) => `<li><strong>${escapeHtml(a.title)}</strong> (${escapeHtml(a.owner || 'Unassigned')}) [${escapeHtml(a.priority)}]</li>`).join('')}</ul>
 
         <h6 class="mt-3">Identified Risks</h6>
-        <ul>${summary.risksAndBlockers.map((r) => `<li>${r}</li>`).join('')}</ul>
+        <ul>${summary.risksAndBlockers.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul>
 
         <h6 class="mt-3">Recommended Next Steps</h6>
-        <ul>${summary.recommendedNextSteps.map((s) => `<li>${s}</li>`).join('')}</ul>
+        <ul>${summary.recommendedNextSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>
 
         <div class="summary-export-actions mt-3">
           <button id="btnExportSummaryMd" class="btn-action-sm">Export Markdown</button>

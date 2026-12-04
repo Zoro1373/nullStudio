@@ -186,8 +186,8 @@ export class CollaborativeToolbar {
 
         <!-- Right Collaboration & Actions -->
         <div class="actions-group actions-right-section">
-          <!-- AI Assistant -->
-          <button id="btnToggleAiAssistant" class="btn-action btn-ai-sparkle" title="AI Assistant: Summarize, Mindmap, Cluster, Deduplicate">
+          <!-- AI Assistant (hidden while mocked AI backend is disabled) -->
+          <button id="btnToggleAiAssistant" class="btn-action btn-ai-sparkle hidden-feature" style="display:none;" hidden title="AI Assistant: Summarize, Mindmap, Cluster, Deduplicate">
             <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" fill="none" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
             <span>AI Assist</span>
           </button>

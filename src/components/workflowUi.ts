@@ -3,6 +3,7 @@ import { WorkflowEngine, WorkflowRunResult } from '../workflow/engine';
 import { WorkflowGenerator, WorkflowTemplate } from '../workflow/generator';
 import { AIAssistant } from '../ai/assistant';
 import { TEMPLATES_GALLERY } from '../templates/gallery';
+import { escapeHtml } from '../utils/sanitize';
 
 export interface WorkflowUiCallbacks {
   onRunSimulation: (mode: 'dry-run' | 'live') => void;
@@ -78,21 +79,22 @@ export class WorkflowUi {
     if (!execBar) {
       execBar = document.createElement('div');
       execBar.id = 'workflowExecutionBar';
-      execBar.className = 'workflow-execution-bar';
+      execBar.className = 'workflow-execution-bar collapsed';
+      execBar.setAttribute('aria-hidden', 'true');
       workspace.parentElement?.insertBefore(execBar, workspace);
     }
 
     execBar.innerHTML = `
       <div class="exec-bar-left">
-        <button id="btnRunDryRun" class="btn-exec btn-dry-run" title="Simulate workflow without external side effects">
+        <button id="btnRunDryRun" class="btn-exec btn-dry-run hidden-feature" style="display:none;" hidden title="Simulate workflow without external side effects">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
           <span>Dry-Run</span>
         </button>
-        <button id="btnRunLive" class="btn-exec btn-live" title="Run live execution across canvas nodes with real backend dispatches">
+        <button id="btnRunLive" class="btn-exec btn-live hidden-feature" style="display:none;" hidden title="Run live execution across canvas nodes with real backend dispatches">
           <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" fill="none" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
           <span>Live Run</span>
         </button>
-        <button id="btnToggleChaos" class="btn-exec btn-chaos" title="Inject transient timeouts/rate limits to test failure recovery">
+        <button id="btnToggleChaos" class="btn-exec btn-chaos hidden-feature" style="display:none;" hidden title="Inject transient timeouts/rate limits to test failure recovery">
           <span>💥 Chaos: OFF</span>
         </button>
         <div id="execMonitorStatus" class="exec-status-pill" style="display:none;"></div>
@@ -102,11 +104,11 @@ export class WorkflowUi {
           <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" fill="none" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
           <span>Templates Gallery</span>
         </button>
-        <button id="btnOpenAiModal" class="btn-exec btn-ai" title="AI natural language workflow builder">
+        <button id="btnOpenAiModal" class="btn-exec btn-ai hidden-feature" style="display:none;" hidden title="AI natural language workflow builder">
           <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" fill="none" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
           <span>AI Generator</span>
         </button>
-        <button id="btnOpenDlq" class="btn-exec btn-dlq" title="Dead-Letter Inbox: Inspect errors and replay failed steps">
+        <button id="btnOpenDlq" class="btn-exec btn-dlq hidden-feature" style="display:none;" hidden title="Dead-Letter Inbox: Inspect errors and replay failed steps">
           <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" fill="none" stroke-width="2"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>
           <span>DLQ Inbox</span> <span id="dlqBadgeCount" class="dlq-count-badge">0</span>
         </button>
@@ -235,17 +237,20 @@ export class WorkflowUi {
           <div class="templates-grid">
             ${list
               .map(
-                ([key, tpl]) => `
-              <div class="template-grid-item" data-template-key="${key}">
+                ([key, tpl]) => {
+                  const safeKey = escapeHtml(key);
+                  return `
+              <div class="template-grid-item" data-template-key="${safeKey}">
                 <div class="template-card-header">
-                  <span class="template-category-badge">${tpl.category || 'General'}</span>
+                  <span class="template-category-badge">${escapeHtml(tpl.category || 'General')}</span>
                   <span class="template-nodes-count">${tpl.nodes.length} nodes</span>
                 </div>
-                <h4 class="template-title">${tpl.title}</h4>
-                <p class="template-desc">${tpl.description}</p>
-                <button class="btn-insert-template" data-template-key="${key}">Insert Template</button>
+                <h4 class="template-title">${escapeHtml(tpl.title)}</h4>
+                <p class="template-desc">${escapeHtml(tpl.description)}</p>
+                <button class="btn-insert-template" data-template-key="${safeKey}">Insert Template</button>
               </div>
-            `
+            `;
+                }
               )
               .join('')}
           </div>
@@ -342,9 +347,9 @@ export class WorkflowUi {
           previewContainer.innerHTML = '<em>Generating AI workflow preview...</em>';
           const tpl = await this.aiAssistant.generateWorkflowFromAI(text || 'Customer Onboarding');
           previewContainer.innerHTML = `
-            <strong>Preview: ${tpl.title}</strong>
-            <p>${tpl.description}</p>
-            <ul>${tpl.nodes.map((n) => `<li>${n.title}</li>`).join('')}</ul>
+            <strong>Preview: ${escapeHtml(tpl.title)}</strong>
+            <p>${escapeHtml(tpl.description)}</p>
+            <ul>${tpl.nodes.map((n) => `<li>${escapeHtml(n.title)}</li>`).join('')}</ul>
             <button id="btnConfirmAiInsert" class="btn-success-sm mt-2">Confirm & Place on Canvas</button>
           `;
           document.getElementById('btnConfirmAiInsert')?.addEventListener('click', () => {
@@ -416,17 +421,17 @@ export class WorkflowUi {
             </span>
             <span class="dlq-timestamp">${new Date(item.timestamp).toLocaleTimeString()}</span>
           </div>
-          <div class="dlq-card-title">${item.nodeName}</div>
+          <div class="dlq-card-title">${escapeHtml(item.nodeName)}</div>
           <div class="dlq-error-box">
-            <code>${item.error}</code>
+            <code>${escapeHtml(item.error)}</code>
           </div>
           <div class="dlq-payload-box">
-            <span class="dlq-payload-label">Idempotency Key: ${item.idempotencyKey || item.runId}</span>
-            <pre>${JSON.stringify(item.payload, null, 2)}</pre>
+            <span class="dlq-payload-label">Idempotency Key: ${escapeHtml(item.idempotencyKey || item.runId)}</span>
+            <pre>${escapeHtml(JSON.stringify(item.payload, null, 2) ?? '')}</pre>
           </div>
           <div class="dlq-card-footer">
             <span class="text-dim">Retries: ${item.retryCount || 0}</span>
-            <button class="btn-replay-step" data-dlq-id="${item.id}" ${item.replayed ? 'disabled' : ''}>
+            <button class="btn-replay-step" data-dlq-id="${escapeHtml(item.id)}" ${item.replayed ? 'disabled' : ''}>
               ${item.replayed ? 'Replay Completed' : '↺ Replay Step (Live Action)'}
             </button>
           </div>

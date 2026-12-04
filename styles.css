@@ -29,7 +29,7 @@
   --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
 
   --header-height: 52px;
-  --exec-bar-height: 42px;
+  --exec-bar-height: 0px;
   --footer-height: 30px;
 }
 
@@ -2043,6 +2043,14 @@ body.presentation-mode-active .client-identity-tag {
   background: #2563eb;
 }
 
+
+.workflow-execution-bar.collapsed,
+.hidden-feature {
+  display: none !important;
+  height: 0 !important;
+  overflow: hidden !important;
+  border: none !important;
+}
 
 /* =====================================================================
    Swiss Architectural Studio Overrides (Handcrafted Light Drafting Theme)
