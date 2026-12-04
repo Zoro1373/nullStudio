@@ -1,0 +1,851 @@
+/* =====================================================================
+   NullStudio — Editorial 3D & GSAP Scroll-Choreographed Landing Page
+   Scoped cleanly under .ns-landing so workspace/dashboard/reel never collide.
+   ===================================================================== */
+
+.landing-root.ns-landing {
+  --ns-paper: #fbf8f1;
+  --ns-ink: #1b1a17;
+  --ns-accent: #ff5a36;
+  --ns-accent-soft: rgba(255, 90, 54, 0.14);
+  --ns-bg: #0e1015;
+  --ns-surface: rgba(24, 26, 33, 0.78);
+  --ns-surface-solid: #16181f;
+  --ns-surface-elevated: rgba(32, 35, 44, 0.88);
+  --ns-text: #f4f1ea;
+  --ns-text-muted: #9ca0ad;
+  --ns-border: rgba(244, 241, 234, 0.11);
+  --ns-border-strong: rgba(244, 241, 234, 0.2);
+  --ns-nav-bg: rgba(14, 16, 21, 0.68);
+  --ns-frame-ring: rgba(255, 255, 255, 0.14);
+  --ns-shadow-3d: 0 42px 110px -24px rgba(0, 0, 0, 0.65), 0 12px 30px -10px rgba(0, 0, 0, 0.4);
+
+  position: relative;
+  min-height: 100vh;
+  height: 100vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background-color: var(--ns-bg);
+  color: var(--ns-text);
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+  user-select: text;
+}
+
+[data-theme="light"] .landing-root.ns-landing {
+  --ns-bg: #fbf8f1;
+  --ns-surface: rgba(255, 255, 255, 0.82);
+  --ns-surface-solid: #ffffff;
+  --ns-surface-elevated: rgba(255, 255, 255, 0.94);
+  --ns-text: #1b1a17;
+  --ns-text-muted: #5c584f;
+  --ns-border: rgba(27, 26, 23, 0.11);
+  --ns-border-strong: rgba(27, 26, 23, 0.22);
+  --ns-nav-bg: rgba(251, 248, 241, 0.76);
+  --ns-frame-ring: rgba(27, 26, 23, 0.12);
+  --ns-shadow-3d: 0 36px 90px -24px rgba(27, 26, 23, 0.28), 0 12px 28px -10px rgba(27, 26, 23, 0.12);
+}
+
+/* ---------- Navigation ---------- */
+.ns-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: var(--ns-nav-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--ns-border);
+}
+
+.ns-nav-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.ns-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ns-text);
+  text-decoration: none;
+}
+
+.ns-brand-accent {
+  color: var(--ns-accent);
+}
+
+.ns-nav-links {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.ns-nav-links a {
+  color: var(--ns-text-muted);
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: color 160ms ease;
+}
+
+.ns-nav-links a:hover {
+  color: var(--ns-text);
+}
+
+.ns-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ns-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--ns-text-muted);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 500;
+  padding: 6px 8px;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.ns-link-btn:hover {
+  color: var(--ns-text);
+}
+
+.ns-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--ns-border);
+  background: var(--ns-surface);
+  color: var(--ns-text);
+  cursor: pointer;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.ns-icon-btn:hover {
+  border-color: var(--ns-border-strong);
+  transform: translateY(-1px);
+}
+
+.ns-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.ns-pill-btn.is-dark {
+  background: #1b1a17;
+  color: #ffffff;
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] .ns-nav .ns-pill-btn.is-dark {
+  background: #f4f1ea;
+  color: #1b1a17;
+}
+
+[data-theme="light"] .ns-nav .ns-pill-btn.is-dark {
+  background: #1b1a17;
+  color: #ffffff;
+}
+
+.ns-pill-btn.is-accent {
+  background: var(--ns-accent);
+  color: #ffffff;
+  box-shadow: 0 14px 32px -10px rgba(255, 90, 54, 0.55);
+}
+
+.ns-pill-btn.is-ghost {
+  background: var(--ns-surface);
+  color: var(--ns-text);
+  border: 1px solid var(--ns-border);
+}
+
+.ns-pill-btn:hover {
+  transform: translateY(-1px);
+}
+
+.ns-scroll-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--ns-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
+  pointer-events: none;
+}
+
+/* ---------- Typography Helpers (Masks & 3D Morphing Word) ---------- */
+.ns-line {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.08em;
+}
+
+.ns-line > span {
+  display: block;
+  will-change: transform;
+}
+
+.ns-morph {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+  font-family: "Bodoni Moda", Didot, Georgia, serif;
+  font-style: italic;
+  font-weight: 600;
+  color: var(--ns-accent);
+  padding: 0 0.05em;
+}
+
+.ns-morph-word {
+  display: inline-block;
+  white-space: nowrap;
+  perspective: 600px;
+}
+
+.ns-ch {
+  display: inline-block;
+  transform-style: preserve-3d;
+  will-change: transform, opacity, filter;
+}
+
+/* ---------- Hero: Sticky 320vh 3D Sketching Stage ---------- */
+.ns-hero {
+  position: relative;
+  height: 320vh;
+}
+
+.ns-stage {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow: hidden;
+  perspective: 1400px;
+  perspective-origin: 50% 50%;
+}
+
+.ns-ambient-orb {
+  position: absolute;
+  width: 56vw;
+  height: 56vw;
+  max-width: 720px;
+  max-height: 720px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(255, 90, 54, 0.18) 0%, rgba(79, 107, 255, 0.08) 45%, transparent 72%);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) translateZ(-120px);
+  pointer-events: none;
+  filter: blur(28px);
+}
+
+.ns-frame {
+  position: absolute;
+  top: 13vh;
+  right: 8vw;
+  bottom: 9vh;
+  left: 8vw;
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--ns-paper);
+  box-shadow: var(--ns-shadow-3d);
+  border: 1px solid var(--ns-frame-ring);
+  transform-style: preserve-3d;
+  will-change: transform, top, right, bottom, left, border-radius;
+}
+
+.ns-frame canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Floating 3D glass badge overlays on the canvas stage */
+.ns-depth-chip {
+  position: absolute;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: #1b1a17;
+  background: rgba(251, 248, 241, 0.88);
+  border: 1px solid rgba(27, 26, 23, 0.12);
+  box-shadow: 0 14px 34px -10px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  transform: translateZ(36px);
+  will-change: transform, opacity;
+}
+
+.ns-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #12a36a;
+  box-shadow: 0 0 0 3px rgba(18, 163, 106, 0.2);
+}
+
+/* Multiplayer cursors drifting in 3D space */
+.ns-cursor {
+  position: absolute;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.35);
+  transform: translateZ(42px);
+  will-change: transform, opacity;
+}
+
+.ns-cursor-arrow {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+}
+
+/* Centered hero typography over the sketching canvas */
+.ns-copy {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  pointer-events: none;
+  transform: translateZ(70px);
+  will-change: transform, opacity, filter;
+}
+
+.ns-copy h1 {
+  font-family: var(--font-display);
+  font-size: clamp(2.45rem, 7.2vw, 6.4rem);
+  font-weight: 600;
+  line-height: 0.96;
+  letter-spacing: -0.035em;
+  color: #1b1a17;
+  text-shadow: 0 2px 32px rgba(251, 248, 241, 0.95), 0 0 18px rgba(251, 248, 241, 0.9);
+  margin: 0;
+}
+
+.ns-sub {
+  margin-top: 22px;
+  max-width: 480px;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: rgba(27, 26, 23, 0.78);
+  text-shadow: 0 1px 16px rgba(251, 248, 241, 0.95);
+}
+
+.ns-cta-row {
+  margin-top: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  pointer-events: auto;
+}
+
+.ns-scroll-hint {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ns-text-muted);
+  background: var(--ns-surface);
+  border: 1px solid var(--ns-border);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+/* ---------- Word-by-Word Scrubbed Manifesto ---------- */
+.ns-man {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 150px 24px 120px;
+}
+
+.ns-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ns-accent);
+  margin-bottom: 14px;
+}
+
+.ns-man p {
+  font-family: var(--font-display);
+  font-size: clamp(1.85rem, 4vw, 3.25rem);
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+  color: var(--ns-text);
+  margin: 0;
+}
+
+.ns-man [data-mw] {
+  display: inline-block;
+  margin-right: 0.28em;
+  will-change: opacity;
+}
+
+/* ---------- 3D Stacked Architecture Deck Section ---------- */
+.ns-section {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 84px 24px;
+}
+
+.ns-section-head {
+  max-width: 680px;
+  margin-bottom: 42px;
+}
+
+.ns-section-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 3.4vw, 2.75rem);
+  font-weight: 600;
+  letter-spacing: -0.028em;
+  line-height: 1.1;
+  color: var(--ns-text);
+  margin: 0 0 12px;
+}
+
+.ns-section-lead {
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--ns-text-muted);
+  margin: 0;
+}
+
+.ns-layers-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
+  gap: 48px;
+  align-items: center;
+}
+
+.ns-stack-viewport {
+  position: relative;
+  height: 410px;
+  perspective: 1600px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ns-stack-rig {
+  position: relative;
+  width: 100%;
+  max-width: 470px;
+  height: 290px;
+  transform-style: preserve-3d;
+  transform: rotateX(18deg) rotateY(-16deg) rotateZ(2deg);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ns-stack-layer {
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+  padding: 24px;
+  background: var(--ns-surface-elevated);
+  border: 1px solid var(--ns-border-strong);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 26px 60px -20px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.ns-stack-layer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, transparent 46%);
+  pointer-events: none;
+}
+
+.ns-layer-tag {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ns-accent);
+}
+
+.ns-layer-title {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ns-text);
+  margin-top: 6px;
+}
+
+.ns-layer-meta {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ns-text-muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--ns-border);
+  padding-top: 12px;
+}
+
+.ns-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ns-layer-bullet {
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: var(--ns-surface);
+  border: 1px solid var(--ns-border);
+  transition: border-color 180ms ease, transform 180ms ease;
+}
+
+.ns-layer-bullet:hover {
+  border-color: var(--ns-border-strong);
+  transform: translateX(4px);
+}
+
+.ns-layer-bullet h3 {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: var(--ns-text);
+  margin: 0 0 6px;
+}
+
+.ns-layer-bullet p {
+  font-size: 0.89rem;
+  line-height: 1.55;
+  color: var(--ns-text-muted);
+  margin: 0;
+}
+
+/* ---------- 3D Interactive Cards (Features, Specs, Blueprints) ---------- */
+.ns-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  perspective: 1200px;
+}
+
+.ns-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  perspective: 1200px;
+}
+
+.ns-card-3d {
+  position: relative;
+  border-radius: 16px;
+  padding: 24px;
+  background: var(--ns-surface);
+  border: 1px solid var(--ns-border);
+  transform-style: preserve-3d;
+  transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateZ(0);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 220ms ease;
+  will-change: transform;
+  overflow: hidden;
+}
+
+.ns-card-3d::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    420px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 90, 54, 0.12),
+    transparent 62%
+  );
+  opacity: 0;
+  transition: opacity 220ms ease;
+  pointer-events: none;
+}
+
+.ns-card-3d:hover {
+  border-color: var(--ns-border-strong);
+  box-shadow: 0 24px 50px -24px rgba(0, 0, 0, 0.45);
+}
+
+.ns-card-3d:hover::before {
+  opacity: 1;
+}
+
+.ns-card-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ns-accent-soft);
+  color: var(--ns-accent);
+  margin-bottom: 14px;
+  transform: translateZ(14px);
+}
+
+.ns-card-3d h3 {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--ns-text);
+  margin: 0 0 8px;
+  transform: translateZ(10px);
+}
+
+.ns-card-3d p {
+  font-size: 0.89rem;
+  line-height: 1.55;
+  color: var(--ns-text-muted);
+  margin: 0;
+}
+
+.ns-stat-num {
+  font-family: var(--font-mono);
+  font-size: 1.95rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--ns-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-stat-num.is-accent {
+  color: var(--ns-accent);
+}
+
+.ns-stat-label {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ns-text);
+  margin-top: 8px;
+}
+
+.ns-stat-sub {
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--ns-text-muted);
+  margin-top: 6px;
+}
+
+.ns-tpl-card {
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ns-tpl-badge {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ns-accent);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.ns-tpl-cta {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ns-accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- Framed Finale ---------- */
+.ns-end {
+  max-width: 1120px;
+  margin: 40px auto 0;
+  padding: 130px 24px 140px;
+  text-align: center;
+}
+
+.ns-end h2 {
+  font-family: var(--font-display);
+  font-size: clamp(2.4rem, 7vw, 5.8rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 0.98;
+  color: var(--ns-text);
+  margin: 0;
+}
+
+.ns-end-accent {
+  color: var(--ns-accent);
+}
+
+.ns-end-actions {
+  margin-top: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.ns-footer {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 28px 24px 40px;
+  border-top: 1px solid var(--ns-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ns-text-muted);
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 960px) {
+  .ns-nav-links {
+    display: none;
+  }
+  .ns-layers-split {
+    grid-template-columns: 1fr;
+  }
+  .ns-grid-3 {
+    grid-template-columns: 1fr;
+  }
+  .ns-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ns-frame {
+    top: 12vh;
+    right: 5vw;
+    bottom: 10vh;
+    left: 5vw;
+  }
+}
+
+@media (max-width: 560px) {
+  .ns-grid-4 {
+    grid-template-columns: 1fr;
+  }
+  .ns-stack-viewport {
+    height: 340px;
+  }
+  .ns-stack-rig {
+    height: 240px;
+  }
+}
+
+/* =====================================================================
+   TOUR-TO-HOME HANDOFF CHOREOGRAPHY (Preserved for LaunchReel)
+   ===================================================================== */
+
+#landingView.is-reel-staged {
+  opacity: 0;
+  transform: scale(0.985) translateY(12px);
+  pointer-events: none;
+}
+
+#landingView.is-reel-entering {
+  animation: nsCurtainReveal 520ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+#landingView.is-reel-entering.is-quick-enter {
+  animation-duration: 320ms;
+  animation-delay: 0ms;
+}
+
+@keyframes nsCurtainReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #landingView.is-reel-staged,
+  #landingView.is-reel-entering {
+    opacity: 1 !important;
+    transform: none !important;
+    pointer-events: auto !important;
+    animation: none !important;
+  }
+  .ns-card-3d,
+  .ns-stack-rig {
+    transform: none !important;
+  }
+}

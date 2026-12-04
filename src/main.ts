@@ -1,3 +1,9 @@
+import './styles/obsidian.css';
+import './styles/landing.css';
+import './styles/dashboard.css';
+import './styles/launchReel.css';
+import './styles/menubar.css';
+import { initTheme } from './utils/theme';
 import { CRDTStore } from './store/crdt';
 import { CanvasEngine } from './canvas/controller';
 import { CollaborativeToolbar } from './components/toolbar';
@@ -66,6 +72,7 @@ class CollaborativeCanvasApp {
 
   constructor() {
     this.workflowEngine = new WorkflowEngine();
+    initTheme();
     this.workflowGenerator = new WorkflowGenerator();
     this.setupPwaInstall();
     this.initPrimaryClient();

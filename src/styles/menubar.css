@@ -1,0 +1,556 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "tw-animate-css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, :not([data-theme="light"]) *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+}
+
+:root {
+  --background: #16171a;
+  --foreground: #e5e7eb;
+  --popover: #18191c;
+  --popover-foreground: #e5e7eb;
+  --primary: #3b82f6;
+  --primary-foreground: #ffffff;
+  --secondary: #202226;
+  --secondary-foreground: #e5e7eb;
+  --muted: #202226;
+  --muted-foreground: #8b8f98;
+  --accent: #23252b;
+  --accent-foreground: #ffffff;
+  --destructive: #e5484d;
+  --border: #2a2c31;
+  --ring: #3b82f6;
+
+  --ns-bar-bg: #16171a;
+  --ns-bar-sub-bg: #111214;
+  --ns-container-bg: #121316;
+  --ns-btn-bg: #1a1b1f;
+  --ns-btn-border: #2a2c31;
+  --ns-btn-fg: #c9ccd3;
+  --ns-btn-muted: #9ca3af;
+  --ns-btn-hover-bg: #23252b;
+  --ns-btn-hover-border: #3a3d45;
+  --ns-btn-hover-fg: #ffffff;
+  --ns-accent: #3b82f6;
+  --ns-accent-tint: rgba(59, 130, 246, 0.16);
+  --ns-danger: #dc2626;
+  --ns-tooltip-bg: #18191c;
+  --ns-tooltip-border: #2a2c31;
+  --ns-tooltip-fg: #e5e7eb;
+
+  --header-height: 60px;
+  --exec-bar-height: 50px;
+}
+
+[data-theme="light"] {
+  --background: #ffffff;
+  --foreground: #141518;
+  --popover: #ffffff;
+  --popover-foreground: #141518;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f4f6;
+  --secondary-foreground: #141518;
+  --muted: #f3f4f6;
+  --muted-foreground: #6e727d;
+  --accent: #ebeef3;
+  --accent-foreground: #141518;
+  --destructive: #dc2626;
+  --border: #d8dce3;
+  --ring: #2563eb;
+
+  --ns-bar-bg: #ffffff;
+  --ns-bar-sub-bg: #f8f9fb;
+  --ns-container-bg: #f3f4f7;
+  --ns-btn-bg: #ffffff;
+  --ns-btn-border: #d8dce3;
+  --ns-btn-fg: #374151;
+  --ns-btn-muted: #4b5563;
+  --ns-btn-hover-bg: #f3f4f6;
+  --ns-btn-hover-border: #b8c0cc;
+  --ns-btn-hover-fg: #111827;
+  --ns-accent: #2563eb;
+  --ns-accent-tint: rgba(37, 99, 235, 0.12);
+  --ns-danger: #dc2626;
+  --ns-tooltip-bg: #18191c;
+  --ns-tooltip-border: #2a2c31;
+  --ns-tooltip-fg: #f3f4f6;
+}
+
+/* ---------- Top Row Containers ---------- */
+#canvasView #primaryToolbarContainer.app-header {
+  height: var(--header-height);
+  padding: 0 12px;
+  background: var(--ns-bar-bg);
+  border-bottom: 1px solid var(--ns-btn-border);
+  overflow: visible;
+  display: flex;
+  align-items: center;
+}
+
+#canvasView #workflowExecutionBar.workflow-execution-bar {
+  height: var(--exec-bar-height);
+  padding: 0 12px;
+  background: var(--ns-bar-sub-bg);
+  border-bottom: 1px solid var(--ns-btn-border);
+  overflow: visible;
+  display: flex;
+  align-items: center;
+}
+
+.ns-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ns-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Unlayered Toolbar Button & Group Primitives (Immune to * { padding: 0 }) ---------- */
+.ns-menubar-scope {
+  font-family: var(--font-sans);
+  color: var(--ns-btn-fg);
+}
+
+.ns-tb-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ns-tb-group + .ns-tb-group {
+  margin-left: 4px;
+}
+
+/* Shared container for drawing tools and colour swatches */
+.ns-tb-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--ns-container-bg);
+  border: 1px solid var(--ns-btn-border);
+  flex-shrink: 0;
+}
+
+.ns-tb-swatch-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 10px;
+  gap: 7px;
+  border-radius: 8px;
+  background: var(--ns-container-bg);
+  border: 1px solid var(--ns-btn-border);
+  flex-shrink: 0;
+}
+
+/* Standard Toolbar Button (matches Target: 32px h, 8px r, 12px px, 8px gap, 13px 600) */
+.ns-tb-btn,
+.ns-menubar-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 12px;
+  gap: 8px;
+  border-radius: 8px;
+  background: var(--ns-btn-bg);
+  border: 1px solid var(--ns-btn-border);
+  color: var(--ns-btn-fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  outline: none;
+  user-select: none;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 120ms ease;
+}
+
+.ns-tb-btn:hover,
+.ns-menubar-trigger:hover {
+  background: var(--ns-btn-hover-bg);
+  border-color: var(--ns-btn-hover-border);
+  color: var(--ns-btn-hover-fg);
+}
+
+.ns-menubar-trigger[data-state="open"] {
+  background: var(--ns-btn-hover-bg);
+  border-color: var(--ns-accent);
+  color: var(--ns-btn-hover-fg);
+}
+
+.ns-tb-btn:focus-visible,
+.ns-menubar-trigger:focus-visible,
+.ns-tb-tool-btn:focus-visible {
+  outline: 2px solid var(--ns-accent);
+  outline-offset: 2px;
+}
+
+.ns-tb-btn:disabled,
+.ns-menubar-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ns-tb-btn.is-icon-only {
+  width: 36px;
+  padding: 0;
+}
+
+.ns-tb-btn.is-primary,
+#canvasView #btnShareApp {
+  background: var(--ns-accent);
+  border-color: var(--ns-accent);
+  color: #ffffff;
+}
+
+.ns-tb-btn.is-primary:hover,
+#canvasView #btnShareApp:hover {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.ns-tb-btn.is-active-soft {
+  background: var(--ns-accent-tint);
+  border-color: var(--ns-accent);
+  color: var(--ns-btn-hover-fg);
+}
+
+.ns-tb-btn.is-danger:hover {
+  border-color: rgba(229, 72, 77, 0.55);
+  color: #f87171;
+}
+
+.ns-tb-btn.is-danger-active {
+  background: rgba(229, 72, 77, 0.16);
+  border-color: rgba(229, 72, 77, 0.5);
+  color: #f87171;
+}
+
+/* Drawing Tool Buttons inside shared .ns-tb-box (no individual border unless active) */
+.ns-tb-tool-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  width: 34px;
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ns-btn-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  outline: none;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.ns-tb-tool-btn:hover {
+  color: var(--ns-btn-hover-fg);
+}
+
+.ns-tb-tool-btn.is-active {
+  color: #ffffff;
+}
+
+[data-theme="light"] .ns-tb-tool-btn.is-active {
+  color: var(--ns-accent);
+}
+
+.ns-tb-tool-active-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: var(--ns-accent-tint);
+  border: 1px solid var(--ns-accent);
+  pointer-events: none;
+}
+
+.ns-tb-hover-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--ns-btn-hover-bg);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ns-tb-btn > .ns-tb-hover-pill {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+[data-theme="light"] .ns-tb-btn > .ns-tb-hover-pill {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+/* Brand, Persistence Pill, Editable Board Title */
+.ns-tb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.ns-tb-brand-text {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ns-btn-hover-fg);
+}
+
+.ns-tb-brand-accent {
+  color: var(--ns-accent);
+}
+
+.ns-tb-badge-synced {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ns-btn-border);
+  background: var(--ns-container-bg);
+  color: #4cc38a;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ns-tb-title-input {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ns-btn-border);
+  background: var(--ns-btn-bg);
+  color: var(--ns-btn-hover-fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 30px;
+  max-width: 156px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  outline: none;
+  cursor: text;
+  flex-shrink: 0;
+  transition: border-color 150ms ease, max-width 180ms ease, background-color 150ms ease;
+}
+
+.ns-tb-title-input:focus {
+  border-color: var(--ns-accent);
+  background: var(--ns-btn-hover-bg);
+  max-width: 220px;
+}
+
+/* Colour Swatches */
+.ns-tb-swatch {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  padding: 0;
+  outline: none;
+  flex-shrink: 0;
+}
+
+.ns-tb-swatch-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 2px solid var(--ns-btn-hover-fg);
+  pointer-events: none;
+}
+
+/* DLQ Solid Red Badge */
+.ns-tb-dlq-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--ns-danger);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ns-tb-exec-status {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ns-tb-exec-status.is-ok {
+  background: rgba(76, 195, 138, 0.14);
+  border: 1px solid rgba(76, 195, 138, 0.4);
+  color: #4cc38a;
+}
+
+.ns-tb-exec-status.is-err {
+  background: rgba(229, 72, 77, 0.14);
+  border: 1px solid rgba(229, 72, 77, 0.4);
+  color: #f87171;
+}
+
+/* Menubar Dropdown Content (Portaled into body above canvas) */
+[data-radix-popper-content-wrapper] {
+  z-index: 1200 !important;
+}
+
+.ns-menubar-root {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.ns-menubar-content {
+  z-index: 1200;
+  min-width: 204px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--ns-btn-border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.65);
+}
+
+.ns-menubar-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--popover-foreground);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ns-menubar-item:hover,
+.ns-menubar-item[data-highlighted] {
+  background: var(--ns-btn-hover-bg);
+  color: var(--ns-btn-hover-fg);
+}
+
+.ns-menubar-item[data-variant="destructive"] {
+  color: #f87171;
+}
+
+.ns-menubar-item[data-variant="destructive"][data-highlighted] {
+  background: rgba(229, 72, 77, 0.16);
+  color: #fca5a5;
+}
+
+.ns-menubar-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--ns-btn-border);
+}
+
+/* Dark Popover Tooltip (Step 3: dark popover, subtle border, 6px radius, 12px text) */
+.ns-tooltip-popover {
+  position: fixed;
+  z-index: 1400;
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--ns-tooltip-bg);
+  border: 1px solid var(--ns-tooltip-border);
+  color: var(--ns-tooltip-fg);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 10px 26px -8px rgba(0, 0, 0, 0.65);
+  transform: translate(-50%, 0);
+}
+
+/* ScrollableToolbar Edge Chevrons */
+.ns-scroll-chevron {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 25;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--ns-btn-border);
+  background: var(--popover);
+  color: var(--ns-btn-hover-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.ns-scroll-chevron:hover {
+  background: var(--ns-btn-hover-bg);
+}
