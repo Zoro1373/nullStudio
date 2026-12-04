@@ -25,7 +25,10 @@
           <span class="client-origin-pill">Local Origin</span>
         </div>
 
-        <div class="canvas-viewport-wrapper" id="primaryCanvasContainer"></div>
+        <div class="canvas-viewport-wrapper" id="primaryCanvasContainer">
+          <canvas id="gpu-stage" class="gpu-stage-canvas"></canvas>
+          <canvas id="overlay-stage" class="canvas-viewport overlay-stage-canvas"></canvas>
+        </div>
         
         <!-- Positioned Text Editor Overlay for in-place note editing -->
         <textarea id="textEditorOverlay" class="canvas-text-overlay" style="display:none;" spellcheck="false"></textarea>
@@ -55,7 +58,10 @@
           </div>
         </div>
 
-        <div class="canvas-viewport-wrapper" id="secondaryCanvasContainer"></div>
+        <div class="canvas-viewport-wrapper" id="secondaryCanvasContainer">
+          <canvas id="gpu-stage-secondary" class="gpu-stage-canvas"></canvas>
+          <canvas id="overlay-stage-secondary" class="canvas-viewport overlay-stage-canvas"></canvas>
+        </div>
         <textarea id="secondaryTextEditorOverlay" class="canvas-text-overlay" style="display:none;" spellcheck="false"></textarea>
         <div id="secondaryHudContainer" class="telemetry-overlay"></div>
       </section>

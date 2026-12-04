@@ -28,16 +28,29 @@ export default defineConfig({
         clientsClaim: true,
         skipWaiting: true,
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//, /^ws:/, /^wss:/]
+        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/socket\.io\//, /^ws:/, /^wss:/]
       }
     })
   ],
+  worker: {
+    format: 'es'
+  },
   build: {
     outDir: 'dist',
     target: 'es2022',
     emptyOutDir: true
   },
   server: {
-    port: 5173
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:3000',
+        changeOrigin: true
+      },
+      '/uploads': {
+        target: 'http://localhost:3000',
+        changeOrigin: true
+      }
+    }
   }
 });

@@ -1,4 +1,5 @@
 import { SpatialGrid } from './spatialIndex';
+import { GpuStage } from './gpuStage';
 import type {
   CanvasController,
   CanvasElement,
@@ -36,6 +37,8 @@ export class CanvasEngine implements CanvasController {
   private container: HTMLElement | null = null;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private gpuStage: GpuStage | null = null;
+  private gpuCanvas: HTMLCanvasElement | null = null;
   private elements = new Map<string, CanvasElement>();
   private remotePeers = new Map<number, UserPresence>();
   private localUser: { name: string; color: string; cursor: { x: number; y: number } | null } = {
@@ -49,6 +52,9 @@ export class CanvasEngine implements CanvasController {
   private cachedConnectors: CanvasElement[] = [];
   private cachedFrames: CanvasElement[] = [];
   private elementsDirty: boolean = true;
+  private dirtyElementIds = new Set<string>();
+  private visibleElementIds = new Set<string>();
+  private connectorsByNode = new Map<string, Set<string>>();
   private lastStats = { total: -1, visible: -1, culled: -1, peers: -1 };
   private lastDrawTimeMs = 0;
 
@@ -140,17 +146,38 @@ export class CanvasEngine implements CanvasController {
   constructor(callbacks: CanvasCallbacks = {}) {
     this.callbacks = callbacks;
     this.canvas = document.createElement('canvas');
-    this.canvas.className = 'canvas-viewport';
+    this.canvas.className = 'canvas-viewport overlay-stage-canvas';
     this.canvas.style.display = 'block';
     this.canvas.style.width = '100%';
     this.canvas.style.height = '100%';
-    this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true })!;
+    this.ctx = this.canvas.getContext('2d', { alpha: true, desynchronized: true })!;
   }
 
   public async init(container: HTMLElement): Promise<void> {
     this.container = container;
-    container.innerHTML = '';
-    container.appendChild(this.canvas);
+    const isPrimary = container.id === 'primaryCanvasContainer';
+
+    const existingGpu = container.querySelector('.gpu-stage-canvas') as HTMLCanvasElement | null;
+    const existingOverlay = container.querySelector('.overlay-stage-canvas') as HTMLCanvasElement | null;
+
+    this.canvas.id =
+      existingOverlay?.id || (isPrimary ? 'overlay-stage' : 'overlay-stage-secondary');
+    this.canvas.className = 'canvas-viewport overlay-stage-canvas';
+
+    const gpuCanvas = existingGpu || document.createElement('canvas');
+    gpuCanvas.id = existingGpu?.id || (isPrimary ? 'gpu-stage' : 'gpu-stage-secondary');
+    gpuCanvas.className = 'gpu-stage-canvas';
+    this.gpuCanvas = gpuCanvas;
+
+    if (existingOverlay && existingOverlay !== this.canvas) {
+      existingOverlay.remove();
+    }
+    if (!gpuCanvas.parentElement) {
+      container.appendChild(gpuCanvas);
+    }
+    if (this.canvas.parentElement !== container) {
+      container.appendChild(this.canvas);
+    }
 
     this.resizeCanvas();
     this.setupEventListeners();
@@ -159,6 +186,36 @@ export class CanvasEngine implements CanvasController {
     this.resizeObserver.observe(container);
 
     this.startRenderLoop();
+
+    this.gpuStage = new GpuStage({
+      onTextureReady: (ids) => {
+        for (const id of ids) {
+          this.dirtyElementIds.add(id);
+        }
+        this.renderDirty = true;
+      }
+    });
+    const rect = container.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    try {
+      await this.gpuStage.init(
+        gpuCanvas,
+        Math.max(1, Math.round(rect.width)),
+        Math.max(1, Math.round(rect.height)),
+        dpr
+      );
+      for (const id of this.elements.keys()) {
+        this.dirtyElementIds.add(id);
+      }
+      this.gpuStage.syncCamera(this.camera);
+      this.renderDirty = true;
+    } catch (err) {
+      console.warn('[CanvasEngine] GpuStage initialization failed, continuing with overlay stage:', err);
+    }
+  }
+
+  public getGpuStage(): GpuStage | null {
+    return this.gpuStage;
   }
 
   public setSpacePan(active: boolean): void {
@@ -201,6 +258,10 @@ export class CanvasEngine implements CanvasController {
       }
     }
 
+    for (const oldId of this.elements.keys()) {
+      this.dirtyElementIds.add(oldId);
+    }
+
     this.elements = new Map(newElements);
     if (activeOverride) {
       for (const [id, pos] of activeOverride) {
@@ -215,6 +276,11 @@ export class CanvasEngine implements CanvasController {
       }
     }
 
+    this.rebuildConnectorIndex();
+    for (const id of this.elements.keys()) {
+      this.dirtyElementIds.add(id);
+    }
+
     this.elementsDirty = true;
     this.minimapDirty = true;
     this.renderDirty = true;
@@ -225,6 +291,63 @@ export class CanvasEngine implements CanvasController {
       }
     }
     this.pruneSelection();
+  }
+
+  private linkConnector(conn: CanvasElement): void {
+    if (conn.type !== 'connector' || conn.deleted || conn.hidden) return;
+    if (conn.fromId) {
+      let set = this.connectorsByNode.get(conn.fromId);
+      if (!set) {
+        set = new Set();
+        this.connectorsByNode.set(conn.fromId, set);
+      }
+      set.add(conn.id);
+    }
+    if (conn.toId) {
+      let set = this.connectorsByNode.get(conn.toId);
+      if (!set) {
+        set = new Set();
+        this.connectorsByNode.set(conn.toId, set);
+      }
+      set.add(conn.id);
+    }
+  }
+
+  private unlinkConnector(conn: CanvasElement): void {
+    if (conn.type !== 'connector') return;
+    if (conn.fromId) {
+      const set = this.connectorsByNode.get(conn.fromId);
+      if (set) {
+        set.delete(conn.id);
+        if (set.size === 0) this.connectorsByNode.delete(conn.fromId);
+      }
+    }
+    if (conn.toId) {
+      const set = this.connectorsByNode.get(conn.toId);
+      if (set) {
+        set.delete(conn.id);
+        if (set.size === 0) this.connectorsByNode.delete(conn.toId);
+      }
+    }
+  }
+
+  private rebuildConnectorIndex(): void {
+    this.connectorsByNode.clear();
+    for (const el of this.elements.values()) {
+      if (el.type === 'connector' && !el.deleted && !el.hidden) {
+        this.linkConnector(el);
+      }
+    }
+  }
+
+  private markElementAndConnectorsDirty(id: string): void {
+    this.dirtyElementIds.add(id);
+    const attached = this.connectorsByNode.get(id);
+    if (attached) {
+      for (const connId of attached) {
+        this.dirtyElementIds.add(connId);
+      }
+    }
   }
 
   public patchElements(
@@ -243,8 +366,10 @@ export class CanvasEngine implements CanvasController {
       for (const id of removedIds) {
         const prev = this.elements.get(id);
         if (prev) {
+          this.unlinkConnector(prev);
           this.elements.delete(id);
           this.spatialGrid.remove(id);
+          this.markElementAndConnectorsDirty(id);
           structureDirty = true;
         }
       }
@@ -253,9 +378,12 @@ export class CanvasEngine implements CanvasController {
     if (changedIds) {
       for (const id of changedIds) {
         const next = allElements.get(id);
+        const prev = this.elements.get(id);
         if (!next || next.deleted) {
+          if (prev) this.unlinkConnector(prev);
           if (this.elements.delete(id)) {
             this.spatialGrid.remove(id);
+            this.markElementAndConnectorsDirty(id);
             structureDirty = true;
           }
           continue;
@@ -263,21 +391,22 @@ export class CanvasEngine implements CanvasController {
 
         // Preserve actively dragged/resized local state
         if ((this.isDragging || this.activeHandle) && this.selectedIds.has(id)) {
-          const cur = this.elements.get(id);
-          if (cur) {
-            next.x = cur.x;
-            next.y = cur.y;
-            next.width = cur.width;
-            next.height = cur.height;
-            next.rotation = cur.rotation;
+          if (prev) {
+            next.x = prev.x;
+            next.y = prev.y;
+            next.width = prev.width;
+            next.height = prev.height;
+            next.rotation = prev.rotation;
           }
         }
 
-        const prev = this.elements.get(id);
+        if (prev) this.unlinkConnector(prev);
         if (!prev || prev.type !== next.type || prev.zIndex !== next.zIndex || prev.hidden !== next.hidden) {
           structureDirty = true;
         }
         this.elements.set(id, next);
+        this.linkConnector(next);
+        this.markElementAndConnectorsDirty(id);
 
         if (next.type !== 'connector' && !next.hidden) {
           if (
@@ -341,15 +470,20 @@ export class CanvasEngine implements CanvasController {
   }
 
   public upsertElement(el: CanvasElement): void {
+    const prev = this.elements.get(el.id);
+    if (prev) this.unlinkConnector(prev);
+
     if (this.isDragging && this.selectedIds.has(el.id)) {
-      const current = this.elements.get(el.id);
-      if (current) {
-        el.x = current.x;
-        el.y = current.y;
+      if (prev) {
+        el.x = prev.x;
+        el.y = prev.y;
       }
     }
     this.elements.set(el.id, el);
+    this.linkConnector(el);
+    this.markElementAndConnectorsDirty(el.id);
     this.elementsDirty = true;
+    this.minimapDirty = true;
     this.renderDirty = true;
     if (!el.deleted && el.type !== 'connector' && !el.hidden) {
       this.spatialGrid.update(el);
@@ -359,8 +493,12 @@ export class CanvasEngine implements CanvasController {
   }
 
   public removeElement(id: string): void {
+    const prev = this.elements.get(id);
+    if (prev) this.unlinkConnector(prev);
     this.elements.delete(id);
+    this.markElementAndConnectorsDirty(id);
     this.elementsDirty = true;
+    this.minimapDirty = true;
     this.renderDirty = true;
     this.spatialGrid.remove(id);
     if (this.selectedIds.has(id)) {
@@ -444,7 +582,8 @@ export class CanvasEngine implements CanvasController {
   public setCamera(x: number, y: number, zoom: number): void {
     this.camera.x = x;
     this.camera.y = y;
-    this.camera.zoom = Math.max(0.15, Math.min(3.0, zoom));
+    this.camera.zoom = Math.max(0.15, Math.min(4.0, zoom));
+    this.gpuStage?.syncCamera(this.camera);
     this.cameraListeners.forEach((cb) => cb());
   }
 
@@ -509,7 +648,19 @@ export class CanvasEngine implements CanvasController {
   }
 
   public async exportToPNG(): Promise<string> {
-    return this.canvas.toDataURL('image/png');
+    const out = document.createElement('canvas');
+    out.width = this.canvas.width;
+    out.height = this.canvas.height;
+    const octx = out.getContext('2d');
+    if (!octx) return this.canvas.toDataURL('image/png');
+    octx.fillStyle = '#F5F3EE';
+    octx.fillRect(0, 0, out.width, out.height);
+    if (this.gpuCanvas && this.gpuStage?.isReady()) {
+      this.gpuStage.render();
+      octx.drawImage(this.gpuCanvas, 0, 0, out.width, out.height);
+    }
+    octx.drawImage(this.canvas, 0, 0);
+    return out.toDataURL('image/png');
   }
 
   public onCameraChange(cb: () => void): () => void {
@@ -570,14 +721,13 @@ export class CanvasEngine implements CanvasController {
     const dpr = window.devicePixelRatio || 1;
     const w = this.canvas.width / dpr;
     const h = this.canvas.height / dpr;
+    const gpuReady = Boolean(this.gpuStage?.isReady());
 
     this.ctx.save();
     this.ctx.scale(dpr, dpr);
 
-    // Canvas Background (Swiss Architectural Drafting Paper)
-    this.ctx.fillStyle = '#F5F3EE';
-    this.ctx.fillRect(0, 0, w, h);
-    this.drawDotGrid(w, h);
+    // Clear transparent Canvas 2D overlay so #gpu-stage shows through
+    this.ctx.clearRect(0, 0, w, h);
 
     // Visible bounds for Frustum Culling
     const margin = 160;
@@ -605,54 +755,124 @@ export class CanvasEngine implements CanvasController {
       this.elementsDirty = false;
     }
 
-    // 1. Draw Presentation Frames (viewport culled)
     let visibleFrames = 0;
-    for (const frame of this.cachedFrames) {
-      if (
-        this.cullingEnabled &&
-        (frame.x + frame.width < viewLeft ||
-          frame.x > viewRight ||
-          frame.y + frame.height < viewTop ||
-          frame.y > viewBottom)
-      ) {
-        continue;
-      }
-      visibleFrames++;
-      this.drawFrame(frame);
-    }
-
-    // 2. Draw Connectors (viewport culled by endpoint bounding box)
     let visibleConnectors = 0;
-    for (const conn of this.cachedConnectors) {
-      if (this.drawConnector(conn, viewLeft, viewTop, viewRight, viewBottom)) {
-        visibleConnectors++;
-      }
-    }
-
-    // 3. Render Nodes with Viewport Frustum Culling (Spatial Grid Accelerated)
-    const visibleShapes = this.cullingEnabled
-      ? this.spatialGrid.query({ minX: viewLeft, minY: viewTop, maxX: viewRight, maxY: viewBottom })
-      : this.cachedShapes;
-
-    visibleCount = visibleShapes.length;
-    culledCount = Math.max(0, this.cachedShapes.length - visibleCount);
-
-    if (visibleShapes.length > 1) {
-      visibleShapes.sort((a, b) => a.zIndex - b.zIndex);
-    }
     const nowMs = Date.now();
-    // Deep zoom-out LOD: at zoom < 0.35 elements are tiny — skip text/badges/rotation/shadow
-    // and just paint a colored rectangle. This cuts draw time by ~70% at 15% zoom.
-    const isDeepLOD = this.camera.zoom < 0.35;
-    for (const el of visibleShapes) {
-      if (isDeepLOD) {
-        const s = this.worldToScreen(el.x, el.y);
-        const sw = Math.max(2, el.width * this.camera.zoom);
-        const sh = Math.max(2, el.height * this.camera.zoom);
-        this.ctx.fillStyle = el.color;
-        this.ctx.fillRect(s.x, s.y, sw, sh);
+
+    if (gpuReady && this.gpuStage) {
+      // GPU Primary Path: #gpu-stage renders dot grid, frames, connectors, sticky notes, shapes, and images.
+      // #overlay-stage renders ONLY transient overlays (conflict badges, flash highlights, gizmos, guides, cursors, minimap).
+      this.gpuStage.syncCamera(this.camera);
+
+      if (this.cullingEnabled) {
+        this.visibleElementIds.clear();
+        const visibleGridItems = this.spatialGrid.query({
+          minX: viewLeft,
+          minY: viewTop,
+          maxX: viewRight,
+          maxY: viewBottom
+        });
+
+        for (let i = 0; i < visibleGridItems.length; i++) {
+          const el = visibleGridItems[i];
+          if (el.deleted || el.hidden) continue;
+          this.visibleElementIds.add(el.id);
+          if (el.type === 'frame') {
+            visibleFrames++;
+          } else {
+            visibleCount++;
+            if (el.flashUntil && el.flashUntil > nowMs) {
+              this.drawFlashHighlight(el);
+            }
+            if (el.conflict) {
+              const s = this.worldToScreen(el.x, el.y);
+              this.drawConflictBadge(el, s.x, s.y, el.width * this.camera.zoom);
+            }
+          }
+        }
+
+        for (let i = 0; i < this.cachedConnectors.length; i++) {
+          const conn = this.cachedConnectors[i];
+          if (this.isConnectorVisible(conn, viewLeft, viewTop, viewRight, viewBottom)) {
+            visibleConnectors++;
+            this.visibleElementIds.add(conn.id);
+          }
+        }
+
+        culledCount = Math.max(0, this.cachedShapes.length - visibleCount);
+        this.gpuStage.syncElements(this.elements, this.dirtyElementIds, this.visibleElementIds);
       } else {
-        this.drawElement(el, nowMs);
+        visibleFrames = this.cachedFrames.length;
+        visibleConnectors = this.cachedConnectors.length;
+        visibleCount = this.cachedShapes.length;
+        culledCount = 0;
+
+        for (let i = 0; i < this.cachedShapes.length; i++) {
+          const el = this.cachedShapes[i];
+          if (el.flashUntil && el.flashUntil > nowMs) {
+            this.drawFlashHighlight(el);
+          }
+          if (el.conflict) {
+            const s = this.worldToScreen(el.x, el.y);
+            this.drawConflictBadge(el, s.x, s.y, el.width * this.camera.zoom);
+          }
+        }
+
+        this.gpuStage.syncElements(this.elements, this.dirtyElementIds, null);
+      }
+
+      this.dirtyElementIds.clear();
+      this.gpuStage.render();
+    } else {
+      // Canvas 2D Fallback Path (when WebGL context is unavailable or initializing)
+      this.drawDotGrid(w, h);
+
+      // 1. Draw Presentation Frames (viewport culled)
+      for (const frame of this.cachedFrames) {
+        if (
+          this.cullingEnabled &&
+          (frame.x + frame.width < viewLeft ||
+            frame.x > viewRight ||
+            frame.y + frame.height < viewTop ||
+            frame.y > viewBottom)
+        ) {
+          continue;
+        }
+        visibleFrames++;
+        this.drawFrame(frame);
+      }
+
+      // 2. Draw Connectors (viewport culled by endpoint bounding box)
+      for (const conn of this.cachedConnectors) {
+        if (this.drawConnector(conn, viewLeft, viewTop, viewRight, viewBottom)) {
+          visibleConnectors++;
+        }
+      }
+
+      // 3. Render Nodes with Viewport Frustum Culling (Spatial Grid Accelerated)
+      const visibleShapes = this.cullingEnabled
+        ? this.spatialGrid.query({ minX: viewLeft, minY: viewTop, maxX: viewRight, maxY: viewBottom })
+        : this.cachedShapes;
+
+      visibleCount = visibleShapes.length;
+      culledCount = Math.max(0, this.cachedShapes.length - visibleCount);
+
+      if (visibleShapes.length > 1) {
+        visibleShapes.sort((a, b) => a.zIndex - b.zIndex);
+      }
+      // Deep zoom-out LOD: at zoom < 0.35 elements are tiny — skip text/badges/rotation/shadow
+      // and just paint a colored rectangle. This cuts draw time by ~70% at 15% zoom.
+      const isDeepLOD = this.camera.zoom < 0.35;
+      for (const el of visibleShapes) {
+        if (isDeepLOD) {
+          const s = this.worldToScreen(el.x, el.y);
+          const sw = Math.max(2, el.width * this.camera.zoom);
+          const sh = Math.max(2, el.height * this.camera.zoom);
+          this.ctx.fillStyle = el.color;
+          this.ctx.fillRect(s.x, s.y, sw, sh);
+        } else {
+          this.drawElement(el, nowMs);
+        }
       }
     }
 
@@ -695,6 +915,56 @@ export class CanvasEngine implements CanvasController {
         drawTimeMs: this.lastDrawTimeMs
       });
     }
+  }
+
+  private isConnectorVisible(
+    conn: CanvasElement,
+    viewLeft: number,
+    viewTop: number,
+    viewRight: number,
+    viewBottom: number
+  ): boolean {
+    if (!conn.fromId || !conn.toId) return false;
+    const fromEl = this.elements.get(conn.fromId);
+    const toEl = this.elements.get(conn.toId);
+    if (!fromEl || !toEl || fromEl.deleted || toEl.deleted || fromEl.hidden || toEl.hidden) {
+      return false;
+    }
+    const minX = Math.min(fromEl.x, toEl.x) - 80;
+    const maxX = Math.max(fromEl.x + fromEl.width, toEl.x + toEl.width) + 80;
+    const minY = Math.min(fromEl.y, toEl.y) - 80;
+    const maxY = Math.max(fromEl.y + fromEl.height, toEl.y + toEl.height) + 80;
+    return maxX >= viewLeft && minX <= viewRight && maxY >= viewTop && minY <= viewBottom;
+  }
+
+  private drawFlashHighlight(el: CanvasElement): void {
+    const s = this.worldToScreen(el.x, el.y);
+    const sw = el.width * this.camera.zoom;
+    const sh = el.height * this.camera.zoom;
+    this.ctx.save();
+    if (el.rotation) {
+      const cx = s.x + sw / 2;
+      const cy = s.y + sh / 2;
+      this.ctx.translate(cx, cy);
+      this.ctx.rotate((el.rotation * Math.PI) / 180);
+      this.ctx.translate(-cx, -cy);
+    }
+    this.ctx.strokeStyle = '#10b981';
+    this.ctx.lineWidth = 2.5;
+    this.ctx.shadowColor = '#10b981';
+    this.ctx.shadowBlur = 16;
+    if (el.type === 'circle') {
+      const r = sw / 2;
+      this.ctx.beginPath();
+      this.ctx.arc(s.x + r, s.y + r, r, 0, Math.PI * 2);
+      this.ctx.stroke();
+    } else {
+      const radius = sw < 30 ? 3 : 8;
+      this.ctx.beginPath();
+      this.ctx.roundRect(s.x, s.y, sw, sh, radius);
+      this.ctx.stroke();
+    }
+    this.ctx.restore();
   }
 
   private drawDotGrid(width: number, height: number): void {
@@ -1019,7 +1289,10 @@ export class CanvasEngine implements CanvasController {
 
     if (!layout) {
       if (this.textLayoutCache.size > 4000) {
-        this.textLayoutCache.clear();
+        this.dirtyElementIds.clear();
+    this.visibleElementIds.clear();
+    this.connectorsByNode.clear();
+    this.textLayoutCache.clear();
       }
       const words = text.split(/\s+/);
       const lines: string[] = [];
@@ -1749,6 +2022,8 @@ export class CanvasEngine implements CanvasController {
           if (deg < 0) deg += 360;
           if (e.shiftKey) deg = Math.round(deg / 15) * 15;
           el.rotation = deg;
+          this.dirtyElementIds.add(selId);
+          this.renderDirty = true;
           const now = performance.now();
           if (now - this.lastDragCommitTime > 40) {
             this.lastDragCommitTime = now;
@@ -1785,7 +2060,9 @@ export class CanvasEngine implements CanvasController {
           el.width = Math.round(newW);
           el.height = Math.round(newH);
           this.spatialGrid.update(el);
+          this.markElementAndConnectorsDirty(selId);
           this.minimapDirty = true;
+          this.renderDirty = true;
 
           const now = performance.now();
           if (now - this.lastDragCommitTime > 40) {
@@ -1874,10 +2151,12 @@ export class CanvasEngine implements CanvasController {
           el.x = Math.round(startPos.x + deltaX);
           el.y = Math.round(startPos.y + deltaY);
           this.spatialGrid.update(el);
+          this.markElementAndConnectorsDirty(id);
           batchUpdates.push({ id, x: el.x, y: el.y });
         }
       });
       this.minimapDirty = true;
+      this.renderDirty = true;
 
       const now = performance.now();
       if (now - this.lastDragCommitTime > 40) {
@@ -1976,7 +2255,7 @@ export class CanvasEngine implements CanvasController {
     const mouseY = e.clientY - rect.top;
 
     const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
-    const newZoom = Math.max(0.15, Math.min(3.0, this.camera.zoom * zoomFactor));
+    const newZoom = Math.max(0.15, Math.min(4.0, this.camera.zoom * zoomFactor));
 
     const worldBefore = this.screenToWorld(mouseX, mouseY);
     this.camera.zoom = newZoom;
@@ -2047,8 +2326,11 @@ export class CanvasEngine implements CanvasController {
     if (!this.container) return;
     const dpr = window.devicePixelRatio || 1;
     const rect = this.container.getBoundingClientRect();
-    this.canvas.width = rect.width * dpr;
-    this.canvas.height = rect.height * dpr;
+    const cssW = Math.max(1, Math.round(rect.width));
+    const cssH = Math.max(1, Math.round(rect.height));
+    this.canvas.width = Math.round(cssW * dpr);
+    this.canvas.height = Math.round(cssH * dpr);
+    this.gpuStage?.resize(cssW, cssH, dpr);
     this.renderDirty = true;
     this.cameraListeners.forEach((cb) => cb());
   }
@@ -2058,6 +2340,12 @@ export class CanvasEngine implements CanvasController {
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);
     this.resizeObserver?.disconnect();
+    this.gpuStage?.destroy();
+    this.gpuStage = null;
+    this.gpuCanvas = null;
+    this.dirtyElementIds.clear();
+    this.visibleElementIds.clear();
+    this.connectorsByNode.clear();
     this.textLayoutCache.clear();
     this.peerNameWidthCache.clear();
     this.canvas.remove();

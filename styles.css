@@ -781,6 +781,27 @@ body {
   width: 100%;
   height: 100%;
   position: relative;
+  overflow: hidden;
+  background-color: #F5F3EE;
+}
+
+.gpu-stage-canvas,
+.overlay-stage-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.gpu-stage-canvas {
+  z-index: 1;
+  pointer-events: none;
+}
+
+.overlay-stage-canvas {
+  z-index: 2;
+  background: transparent;
 }
 
 .canvas-workspace.dual-mode .client-pane {
