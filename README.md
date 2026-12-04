@@ -1,125 +1,111 @@
-# Collaborative Canvas 2.0 🎨⚡
-### Hybrid WebGL Studio, Offline-First CRDT & Real-Time Collaborative Workspace
+# Collaborative Canvas 2.0
+### Hybrid WebGL Studio, Offline-First CRDT Workspace & Workflow Canvas
 
-[![CRDT Tests](https://img.shields.io/badge/CRDT%20Tests-7%2F7%20Passed-brightgreen)](tests/crdt/acceptance.test.js)
-[![Feature Tests](https://img.shields.io/badge/Feature%20Tests-6%2F6%20Passed-brightgreen)](tests/features_test.js)
-[![Scale Benchmark](https://img.shields.io/badge/10%2C000%20Objects-0.06ms%20Query-blue)](tests/benchmark_scale.js)
-[![Live Chaos & 60 FPS E2E](https://img.shields.io/badge/Phase%205%20E2E-60%20FPS%20%40%20565%20Objects-brightgreen)](tests/e2e/phase5_chaos_perf.mjs)
-[![PWA](https://img.shields.io/badge/PWA-Offline%20Ready-orange)](dist/manifest.webmanifest)
-
-Collaborative Canvas 2.0 combines a **stacked PixiJS v8 WebGL + Canvas 2D Hybrid Studio**, **offline-first Yjs CRDT synchronization**, **off-thread Web Worker media & export pipelines**, and **real-time multi-user collaboration** at 60 FPS.
+Collaborative Canvas 2.0 combines an **Obsidian Studio** React + Radix Menubar interface (Launch Reel, Landing Page, and live Room Dashboard) with a **stacked PixiJS v8 WebGL + Canvas 2D Hybrid Studio**, **offline-first Yjs CRDT synchronization**, **visible Workflow Execution & Dead-Letter Queue tooling**, **heuristic workspace synthesis**, and **off-thread Web Worker media & export pipelines**.
 
 ---
 
-## 🌟 Shipped Features (`feat/hybrid-studio`)
+## Core Features
 
-### 1. Real-Time Multiplayer & Offline-First CRDT
-- **Yjs CRDT Single Source of Truth**: Deterministic convergence via `y-websocket` relay (port `3000`) and local IndexedDB persistence (`y-indexeddb`), with optional `y-webrtc` toggle.
-- **Character-Level Text Merging**: Concurrent offline edits to the same note merge character-by-character via `Y.Text`.
-- **User-Isolated Undo/Redo**: `Ctrl+Z` / `Cmd+Z` scopes strictly to `localOrigin` and `ORIGINS.RESTORE` so remote peer changes are never undone.
-- **Interactive Conflict Badges**: Concurrent scalar collisions (`x`, `y`, `width`, `height`, `color`) surface a red canvas Conflict Badge with 1-click restore via `ORIGINS.RESTORE` (itself undoable).
-- **Awareness & Team Collaboration**: Live multiplayer cursors with name badges, comment threads, emoji reactions, voting sessions, tasks, and activity feed.
+### 1. Navigation & Real Room Management
+- **Launch Reel & Landing Page**: Staged intro reel (`?room` absent, no `#dashboard`), workspace hero, tilted preview carousel, template quick-launch (creates a room via `POST /api/rooms` first), and light/dark theme toggle.
+- **Live Room Dashboard (`#dashboard`)**: Backed by `GET /api/rooms`, `POST /api/rooms`, and `DELETE /api/rooms/:id` with workspace filtering (`workspace` metadata, default `Core Studio`), real activity timestamps, honest empty/error/retry states, and live room-deletion guards (WebSocket close code `4410` + local `board-v1-<room>` IndexedDB cleanup).
 
-### 2. Hybrid Dual-Layer Graphics Engine
-- **`#gpu-stage` (PixiJS v8 WebGL)**: Retained `Map<string, Container>` scene graph driven incrementally by `dirtyElementIds` and `SpatialGrid(320)` viewport culling with URL texture caching.
-- **`#overlay-stage` (Canvas 2D)**: Transparent interactive overlay for marquee selection, 8-point resize/rotate handles, smart alignment guides, Conflict Badges, radar minimap, and remote cursors.
+### 2. Real-Time Multiplayer & Offline-First CRDT
+- **Yjs CRDT Single Source of Truth**: Deterministic convergence via `y-websocket` relay (`server.js`) and local IndexedDB persistence (`y-indexeddb`), plus optional `y-webrtc` toggle.
+- **Character-Level Text Merging & Isolated Undo**: Concurrent offline edits to sticky notes merge via `Y.Text`, while `Ctrl+Z` / `Cmd+Z` scopes strictly to `localOrigin` and `ORIGINS.RESTORE`.
+- **Interactive Conflict Badges**: Concurrent scalar collisions (`x`, `y`, `width`, `height`, `color`) surface a red `#dc2626` Conflict Badge with 1-click restore via `ORIGINS.RESTORE` (itself undoable with `Ctrl+Z`).
+- **Awareness & Collaboration**: Live multiplayer cursors, header avatar chips, comment threads, emoji reactions, voting sessions, tasks, and activity log.
 
-### 3. Dark-Mode Creative Studio Shell
-- **Single-Row Studio Header & Collapsible Left Rail** (`Templates`, `Elements`, `Fonts`, `Media`) animated purely with CSS `transform` / `opacity` (zero canvas resizes).
-- **7 Preloaded Google Fonts**: `Inter`, `Poppins`, `Playfair Display`, `JetBrains Mono`, `Space Grotesk`, `Merriweather`, and `Caveat` (`display=swap`) synced across the `Fonts` drawer, `PropertyInspector`, and PixiJS text textures.
-- **Template Gallery**: **Mobile App Planning**, **System Architecture**, **Sprint Kanban**, **Product Moodboard**, and structured blueprints placed atomically for single-`Ctrl+Z` undo.
-- **Contextual Property Inspector & Studio Modals**: Selection-aware fill/border/typography/connector controls plus custom dark-mode `showAlert` / `showConfirm` / `showPrompt` dialogs (`studioModal.ts`).
+### 3. Dual-Row Studio Toolbars & Hybrid Canvas Engine
+- **Top Menubar & Workflow Row**: Radix UI `<Menubar>` for File, Insert, View, Arrange, Simulate, Team, Export, Theme, Sync pill, and Back to Dashboard, paired with a visible Workflow Execution Bar (`Dry-Run`, `Live Run`, `Chaos`, `Templates`, `Builder`, `DLQ Inbox` with replay & dismiss).
+- **`#gpu-stage` (PixiJS v8 WebGL) + `#overlay-stage` (Canvas 2D)**: Viewport-culled `SpatialGrid` rendering, live theme-synced background/dot grid, marquee/resize/rotate handles, alignment guides, Conflict Badges, radar minimap, and 16 merged templates in `src/templates/gallery.ts`.
+- **Rule-Based / Heuristic AI Tools**: AI Workflow Builder (`POST /api/ai/generate-workflow`) and Canvas Synthesize Drawer (`POST /api/ai/summarize`, `POST /api/ai/cluster`, duplicate detection, action-item extraction, and mindmap layout) run deterministic rule-based heuristics (no external LLM calls).
 
-### 4. Off-Main-Thread Media & Worker Export Pipelines
-- **WebP Media Pipeline (`mediaWorker.ts` → `POST /api/upload`)**: Resizes dropped/chosen images (max `1600px` longest edge) to WebP off-thread, persists files on server disk (`/uploads/<uuid>.webp`), and enforces a strict `CRDTStore` boundary guard rejecting any `data:` or `;base64,` URI from entering `Y.Doc`.
-- **Dedicated Export Worker (`exportWorker.ts`)**: Generates high-res `OffscreenCanvas` PNGs, XML-escaped vector SVGs (`escapeHtml()`), and JSON v2 snapshots off the main thread; `ExportImportManager.importFromJSON()` performs two-pass `idMap` ID remapping, connector endpoint rewriting, and single-transaction `localOrigin` undo.
-- **Experimental / Hidden UI Notice**: Mocked AI Assistant and workflow automation toolbar buttons (`src/ai/`, `src/workflow/`) are collapsed/hidden from the active Studio chrome (`hidden-feature`) so the default UI exposes only verified production capabilities.
-
-### 5. Security & Server Persistence (`server.js`)
-- **Durable Append-Only Journal**: 100 ms batched binary journal (`./data/backups/*_journal.bin`) with automatic 500-update snapshot compaction (`*_snapshot.bin`).
-- **XSS Sanitization & RBAC**: DOM drawers, Media thumbnails, layers, and SVG exports escape user-controlled strings with `escapeHtml()`; WebSocket relay enforces `?role=viewer` read-only filtering.
+### 4. Off-Main-Thread Workers & Server Persistence
+- **WebP Media Pipeline (`mediaWorker.ts` -> `POST /api/upload`)**: Compresses dropped/uploaded images to WebP off-thread, saves them under `/uploads/`, and enforces a strict `CRDTStore` guard blocking inline `data:` / `;base64,` URLs from entering `Y.Doc`.
+- **Dedicated Export Worker (`exportWorker.ts`)**: Generates PNG, SVG (`escapeHtml()`-sanitized), and JSON v2 exports off the main thread.
+- **Server Safety & Persistence (`server.js`)**: Append-only CRDT journal & snapshot compaction (`./data/backups`), strict room ID & backup path-traversal validation, and SSRF protection (blocks private/loopback/link-local IP ranges, pins validated DNS IPs while preserving TLS/SNI verification, and blocks HTTP redirects) on `/api/integrations/execute-http` and `/api/integrations/notify`.
 
 ---
 
-## 🚀 Quick Start
+## Setup & Quick Start
 
 ### Prerequisites
-- Node.js v18+ (verified on Node v24)
+- Node.js v18+
 - npm v9+
 
-### 1. Installation & Production Build
+### 1. Install Dependencies & Configure Environment
 ```bash
 npm install
-npm run build
+cp .env.example .env
 ```
 
-### 2. Run Server & Development Workflow
-```bash
-# Production / unified HTTP + WebSocket + /api/upload server on http://localhost:3000:
-node server.js
+`.env.example` variables (do **not** commit `.env`):
+- `PORT` (default `3000`) — HTTP & WebSocket server port
+- `HOST` (default `0.0.0.0`) — server bind host
+- `NODE_ENV` — `development` or `production`
+- `DATA_DIR` (default `./data/backups`) — backup directory setting
+- `BACKUP_INTERVAL_MS` (default `300000`) — backup interval configuration
+- `GEMINI_API_KEY` — optional placeholder; shipped AI endpoints currently use local rule-based heuristics
+- `SLACK_WEBHOOK_URL`, `TEAMS_WEBHOOK_URL`, `WEBHOOK_SIGNING_SECRET` — optional webhook integration settings
 
-# Or run Vite dev server alongside node server.js (proxies /api, /uploads, and ws://localhost:3000):
+### 2. Development Mode (Vite + Express/WS Relay)
+Run the backend server and Vite dev server in separate terminals (Vite proxies `/api`, `/uploads`, and `/ws` to `http://127.0.0.1:3000`):
+```bash
+# Terminal 1: backend HTTP/WS server
+npm start
+
+# Terminal 2: Vite dev server with HMR
 npm run dev
 ```
-Open `http://localhost:3000` (or Vite's local URL) in two or more browser tabs with matching `?room=standup` to test live multiplayer collaboration.
+
+### 3. Production Build & Unified Server
+```bash
+npm run typecheck
+npm run build
+npm start
+```
+Then open `http://localhost:3000` (or `http://localhost:3000/?room=standup` across multiple tabs to test live WebSocket collaboration).
 
 ---
 
-## 🧪 Automated & Live E2E Tests
+## Verification & Test Scripts
 
 ```bash
-# CRDT 7-case convergence & isolated-undo acceptance suite:
-npm test
-
-# Live Phase 5 E2E Chaos, Offline Merge, Conflict Badge, Undo & 565-Object 60 FPS suite (headless Edge + server.js):
-node tests/e2e/phase5_chaos_perf.mjs
-
-# Feature & integration suite (SpatialGrid, alignment, comments, tasks, voting, DAG):
-npm run test:features
-
-# 10,000-object SpatialGrid & CRDT insertion micro-benchmark:
-npm run test:scale
-
-# Run all Node benchmark & unit suites:
-npm run test:all
+npm run typecheck                  # TypeScript check (tsc --noEmit)
+npm run build                      # Production Vite + PWA bundle into dist/
+npm test                           # 7 mandatory CRDT acceptance cases
+npm run test:features              # 6 feature & integration suites
+npm run test:fuzz                  # Randomized CRDT fuzz convergence tests
+npm run test:scale                 # 10,000-object SpatialGrid & CRDT micro-benchmark
+npm run test:load                  # Simulated backend WebSocket/load test
+node tests/crdt_convergence.test.js # Convergence matrix test
+npm run test:1000                  # 1,000-worker spatial simulation benchmark
+node tests/e2e/phase5_chaos_perf.mjs # Live multi-browser E2E chaos & 60 FPS suite
 ```
 
 ---
 
-## 📊 Verified Performance & Chaos Test Results
+## Security Note
 
-### Live Browser Chaos & 60 FPS Stress Suite (`node tests/e2e/phase5_chaos_perf.mjs`)
-*Measured end-to-end against `node server.js` using isolated headless Edge browser contexts (`1280×720`):*
-
-| Scenario | Verified Behavior | Measured Result |
-| :--- | :--- | :--- |
-| **5-User Live Sync** | 5 concurrent browsers connected, moved Awareness cursors & created mixed objects | **5/5** clients converged to **11/11** exact IDs & **4** remote Awareness peers in **870 ms** (`0` console/page errors) |
-| **Alice & Bob Offline Chaos Merge** | Both toggled offline, concurrently edited the same `Y.Text` sticky & moved/recolored the same box, then reconnected | Sticky merged cleanly to `"[ALICE] CollabCanvas 2.0 — AI-Powered Collaborative Workspace [BOB]"`; converged box `(18, -131, #bfdbfe)`; red `#dc2626` **Conflict Badge** (`1,411` px on Alice) restored `y → -60` via `ORIGINS.RESTORE` and was cleanly undoable with `Ctrl+Z` |
-| **Personal Undo Isolation** | Alice created a circle, Bob created a rectangle, then Alice pressed `Ctrl+Z` once | Reverted **8 → 7** objects on both clients while keeping Bob's rectangle intact |
-| **565-Object 60 FPS Stress Test** | Placed 52 mixed templates across `SpatialGrid(320)` cells and sampled 120 `requestAnimationFrame` ticks while panning/zooming | **565** objects (**179** visible, **217** culled), **60 avg FPS**, **16.67 ms** mean frame time (**16.7 ms** p50, **17.0 ms** p95, **100%** ≤ `17.5 ms`), **6.9 ms** HUD draw time |
-
-### Core Scale Micro-Benchmark (`npm run test:scale`)
-
-| Object Count | CRDT Insertion | Viewport Query (`SpatialGrid`) | Serialized Update Size |
-| :--- | :--- | :--- | :--- |
-| **500** | 22 ms | 0.217 ms | 102.4 KB |
-| **1,000** | 30 ms | 0.155 ms | 206.5 KB |
-| **5,000** | 83 ms | 0.070 ms | 1,080.6 KB |
-| **10,000** | 130 ms | **0.060 ms** | 2,177.6 KB |
+> **Important:** This application **does not implement user authentication, sessions, or authorization tokens yet**.
+> - Room access, deletion (`DELETE /api/rooms/:id`), file uploads (`POST /api/upload`), backups, AI heuristic endpoints, and outbound webhook proxy endpoints (`/api/integrations/execute-http`, `/api/integrations/notify`) are unauthenticated.
+> - `?user=` and `?role=` URL parameters (including read-only `?role=viewer` enforcement) are client-supplied metadata rather than verified identities.
+> - **Do not host this application publicly on the internet or in an untrusted network without first adding proper authentication, session/JWT verification, authorization checks, and rate limiting.**
 
 ---
 
-## ⌨️ Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+Z` / `Cmd+Z` | Undo last personal change (isolated to `localOrigin` & `ORIGINS.RESTORE`) |
+| `Ctrl+Z` / `Cmd+Z` | Undo last personal change (`localOrigin` & `ORIGINS.RESTORE`) |
 | `Ctrl+Y` / `Cmd+Y` | Redo last personal change |
 | `Ctrl+D` / `Cmd+D` | Duplicate selected elements |
-| `Ctrl+G` / `Cmd+G` | Group selected elements |
-| `Ctrl+Shift+G` | Ungroup selected elements |
+| `Ctrl+G` / `Cmd+G` | Group selected elements (`Ctrl+Shift+G` to ungroup) |
 | `Ctrl+A` / `Cmd+A` | Select all elements |
 | `Delete` / `Backspace` | Soft-delete selected elements |
 | `Space + Drag` | Pan camera |
 | `Wheel` | Zoom in / Zoom out |
-| `Escape` | Clear selection / Close Studio drawer / Exit presentation mode |
+| `Escape` | Clear selection / Close drawer / Exit presentation mode |

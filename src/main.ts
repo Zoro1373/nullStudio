@@ -316,8 +316,9 @@ class CollaborativeCanvasApp {
     } else if (view === 'canvas') {
       const targetRoom = roomId || new URLSearchParams(window.location.search).get('room') || 'hackathon';
       if (roomId) {
-        const nextUrl = `${window.location.pathname}?room=${encodeURIComponent(targetRoom)}`;
-        history.replaceState(null, '', nextUrl);
+        const nextParams = new URLSearchParams(window.location.search);
+        nextParams.set('room', targetRoom);
+        history.replaceState(null, '', `${window.location.pathname}?${nextParams.toString()}`);
       }
 
       if (this.canvasInitialized && this.currentRoomId !== targetRoom) {

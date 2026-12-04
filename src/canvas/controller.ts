@@ -433,7 +433,11 @@ export class CanvasEngine implements CanvasController {
             prev.y !== next.y ||
             prev.width !== next.width ||
             prev.height !== next.height ||
-            prev.hidden !== next.hidden
+            prev.hidden !== next.hidden ||
+            Boolean(prev.conflict) !== Boolean(next.conflict) ||
+            prev.conflict?.field !== next.conflict?.field ||
+            prev.conflict?.winning !== next.conflict?.winning ||
+            prev.flashUntil !== next.flashUntil
           ) {
             this.spatialGrid.update(next);
           } else if (!this.spatialGrid.has(id)) {

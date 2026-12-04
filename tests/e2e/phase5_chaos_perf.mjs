@@ -39,6 +39,12 @@ class CDPConnection {
       this.ws.addEventListener('open', res, { once: true });
       this.ws.addEventListener('error', rej, { once: true });
     });
+    this.ws.addEventListener('close', () => {
+      for (const [, entry] of this.pending) {
+        entry.rej(new Error('CDP WebSocket closed unexpectedly'));
+      }
+      this.pending.clear();
+    });
     this.ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.id) {
@@ -65,7 +71,16 @@ class CDPConnection {
   send(method, params = {}) {
     const id = this.nextId++;
     return new Promise((res, rej) => {
-      this.pending.set(id, { res, rej });
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          rej(new Error(`CDP call timed out after 15s: ${method}`));
+        }
+      }, 15000);
+      this.pending.set(id, {
+        res: (val) => { clearTimeout(timer); res(val); },
+        rej: (err) => { clearTimeout(timer); rej(err); }
+      });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -155,9 +170,32 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
       try { fs.unlinkSync(path.join(clientDownloadDir, f)); } catch {}
     }
     const existing = new Set(fs.readdirSync(clientDownloadDir));
-    await evalJs(`(() => {
-      document.getElementById('menuExportJSON').click();
+    const triggerRect = await evalJs(`(() => {
+      const btn = document.getElementById('btnExportMenu');
+      if (!btn || btn.disabled) return null;
+      btn.scrollIntoView({ inline: 'center', block: 'nearest' });
+      const r = btn.getBoundingClientRect();
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
     })()`);
+    assert.ok(triggerRect, `Export menu trigger #btnExportMenu not ready for ${user}`);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: triggerRect.cx, y: triggerRect.cy });
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: triggerRect.cx, y: triggerRect.cy, button: 'left', clickCount: 1 });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: triggerRect.cx, y: triggerRect.cy, button: 'left', clickCount: 1 });
+    for (let i = 0; i < 30; i++) {
+      const ready = await evalJs(`Boolean(document.getElementById('menuExportJSON'))`);
+      if (ready) break;
+      await wait(60);
+    }
+    const itemRect = await evalJs(`(() => {
+      const el = document.getElementById('menuExportJSON');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    })()`);
+    assert.ok(itemRect, `Export menu item #menuExportJSON did not open for ${user}`);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: itemRect.cx, y: itemRect.cy });
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: itemRect.cx, y: itemRect.cy, button: 'left', clickCount: 1 });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: itemRect.cx, y: itemRect.cy, button: 'left', clickCount: 1 });
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       const candidates = fs
@@ -179,7 +217,7 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
       await wait(80);
     }
     throw new Error(
-      `JSON export timed out for ${user} (files=${JSON.stringify(fs.readdirSync(clientDownloadDir))}, exportBtn=${await evalJs(`document.getElementById('btnExportLabel')?.textContent`)})`
+      `JSON export timed out for ${user} (files=${JSON.stringify(fs.readdirSync(clientDownloadDir))}, exportBtn=${await evalJs(`document.getElementById('btnExportMenu')?.textContent`)})`
     );
   };
 
@@ -214,19 +252,23 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
       return {
         total: document.getElementById('hudTotalObjects')?.textContent?.trim(),
         status: document.getElementById('hudStatusText')?.textContent?.trim(),
+        summary: document.getElementById('hudCollapsedSummary')?.textContent?.trim(),
         vis: document.visibilityState,
         fps: document.getElementById('hudFpsValue')?.textContent?.trim(),
         peers: document.querySelectorAll('.header-avatar-chip').length,
+        overflow: document.querySelector('.header-avatar-overflow')?.textContent?.trim() || null,
         layerItems: document.querySelectorAll('#layersListHost .layer-item').length,
         idbUpdates
       };
     })()`).catch(() => null);
     let jsonErr = null;
     let jsonData = null;
-    try {
-      jsonData = await exportJsonV2();
-    } catch (e) {
-      jsonErr = e.message;
+    if (!label.includes('Awareness')) {
+      try {
+        jsonData = await exportJsonV2();
+      } catch (e) {
+        jsonErr = e.message;
+      }
     }
     throw new Error(`Timed out waiting for ${label} (${user}) [last=${JSON.stringify(lastVal)}, hud=${JSON.stringify(diag)}, jsonLen=${jsonData?.elements?.length ?? null}, jsonErr=${jsonErr}, logs=${JSON.stringify(consoleAll.slice(-10))}, ex=${JSON.stringify(exceptions)}]`);
   };
@@ -449,6 +491,7 @@ async function main() {
     }
     users5.push(...others);
     clientsToCleanup.push(...others);
+    console.log('  [T1] all 5 clients opened');
 
     const tSync0 = Date.now();
     const tools = ['sticky', 'rectangle', 'circle', 'text', 'sticky'];
@@ -465,6 +508,7 @@ async function main() {
         y: 260 + (i % 3) * 60
       });
     }
+    console.log('  [T1] elements created + cursors moved');
 
     await Promise.all(
       users5.map((c) =>
@@ -476,6 +520,7 @@ async function main() {
       )
     );
     const syncConvergenceMs = Date.now() - tSync0;
+    console.log(`  [T1] 11 objects converged in ${syncConvergenceMs}ms`);
 
     // Verify Awareness peer avatars/pills arrived on all 5 clients
     const awarenessCounts = await Promise.all(
@@ -491,9 +536,11 @@ async function main() {
         )
       )
     );
+    console.log('  [T1] awareness counts verified:', awarenessCounts);
 
     const jsonPeer1 = await users5[0].exportJsonV2();
     const jsonPeer5 = await users5[4].exportJsonV2();
+    console.log('  [T1] exported JSONs:', jsonPeer1.elements.length, jsonPeer5.elements.length);
     assert.strictEqual(jsonPeer1.elements.length, 11, 'Peer 1 JSON count should be 11');
     assert.strictEqual(jsonPeer5.elements.length, 11, 'Peer 5 JSON count should be 11');
     const ids1 = jsonPeer1.elements.map((e) => e.id).sort();
@@ -564,13 +611,13 @@ async function main() {
     const blueStartA = await findElementScreenCenter(alice, 0.62, 0.34);
     await dragOnCanvas(alice, blueStartA.x, blueStartA.y, 80, 45);
     await wait(100);
-    await alice.evalJs(`document.querySelector('[data-insp-fill="#fbcfe8"]')?.click()`);
+    await alice.evalJs(`document.querySelector('[data-prop-color="#fbcfe8"], [data-insp-fill="#fbcfe8"]')?.click()`);
     await wait(150);
 
     const blueStartB = await findElementScreenCenter(bob, 0.62, 0.34);
     await dragOnCanvas(bob, blueStartB.x, blueStartB.y, -70, -35);
     await wait(100);
-    await bob.evalJs(`document.querySelector('[data-insp-fill="#bbf7d0"]')?.click()`);
+    await bob.evalJs(`document.querySelector('[data-prop-color="#bbf7d0"], [data-insp-fill="#bbf7d0"]')?.click()`);
     await wait(150);
 
     // Reconnect BOTH simultaneously
@@ -609,6 +656,22 @@ async function main() {
     const winningValBeforeRestore = { x: boxA.x, y: boxA.y, color: boxA.color };
 
     // Click red Conflict Badge -> 1-click restore via ORIGINS.RESTORE
+    const hitTargetDiag = await conflictHost.evalJs(`(() => {
+      window.__resolvedEvents = [];
+      window.__downPts = [];
+      window.addEventListener('resolve-conflict', (e) => window.__resolvedEvents.push(e.detail), { once: false });
+      document.getElementById('overlay-stage')?.addEventListener('pointerdown', (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        window.__downPts.push({ cx: e.clientX, cy: e.clientY, sx: e.clientX - r.left, sy: e.clientY - r.top, btn: e.button });
+      });
+      const el = document.elementFromPoint(${badgeRect.clickX}, ${badgeRect.clickY});
+      return { id: el?.id || null, cls: el?.className || null, tag: el?.tagName || null };
+    })()`);
+    await conflictHost.page.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: badgeRect.clickX,
+      y: badgeRect.clickY
+    });
     await conflictHost.page.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: badgeRect.clickX,
@@ -625,8 +688,13 @@ async function main() {
     });
     await wait(700);
 
+    const postClickDiag = await conflictHost.evalJs(`({
+      resolved: window.__resolvedEvents,
+      downs: window.__downPts,
+      toasts: Array.from(document.querySelectorAll('#toastContainer .toast')).map(t => t.textContent)
+    })`);
     const badgeAfterRestore = await scanOverlayForRedConflictBadge(conflictHost);
-    assert.strictEqual(badgeAfterRestore, null, 'Red Conflict Badge should dismiss after 1-click restore');
+    assert.strictEqual(badgeAfterRestore, null, `Red Conflict Badge should dismiss after 1-click restore (hit=${JSON.stringify(hitTargetDiag)}, diag=${JSON.stringify(postClickDiag)})`);
 
     const afterRestoreA = await alice.exportJsonV2();
     const afterRestoreB = await bob.exportJsonV2();
@@ -883,9 +951,11 @@ async function main() {
     console.log(JSON.stringify(metrics, null, 2));
     console.log('🎉 ALL PHASE 5 CHAOS, MERGE, UNDO, AND 60 FPS CHECKS PASSED!');
   } finally {
-    for (const c of clientsToCleanup) {
-      await c.close().catch(() => {});
-    }
+    await Promise.all(
+      clientsToCleanup.map((c) =>
+        Promise.race([c.close().catch(() => {}), wait(1500)])
+      )
+    );
     if (browserCdp) browserCdp.close();
     await new Promise((resolve) => {
       let done = false;

@@ -1571,6 +1571,9 @@ export class CRDTStore {
 
   public onAwarenessChange(cb: (peers: Map<number, UserPresence>) => void): () => void {
     this.awarenessListeners.add(cb);
+    if (this.peersMap.size > 0) {
+      cb(new Map(this.peersMap));
+    }
     return () => this.awarenessListeners.delete(cb);
   }
 
