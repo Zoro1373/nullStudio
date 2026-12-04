@@ -20,7 +20,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 *.log
-data/backups/*.bin
+data/
 uploads/
 
 # Editor & OS files
