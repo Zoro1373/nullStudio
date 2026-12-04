@@ -89,7 +89,7 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
   });
   const url = `${BASE_URL}/?room=${encodeURIComponent(room)}&user=${encodeURIComponent(user)}`;
   const { targetId } = await browserCdp.send('Target.createTarget', {
-    url,
+    url: 'about:blank',
     width: 1280,
     height: 720,
     newWindow: true,
@@ -121,6 +121,7 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
     browserContextId,
     eventsEnabled: true
   });
+  await page.send('Page.navigate', { url });
 
   const exceptions = [];
   const consoleErrors = [];
@@ -153,15 +154,16 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
     for (const f of fs.readdirSync(clientDownloadDir)) {
       try { fs.unlinkSync(path.join(clientDownloadDir, f)); } catch {}
     }
+    const existing = new Set(fs.readdirSync(clientDownloadDir));
     await evalJs(`(() => {
       document.getElementById('menuExportJSON').click();
     })()`);
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
-      const created = fs
+      const candidates = fs
         .readdirSync(clientDownloadDir)
-        .find((f) => f.endsWith('.json') && !f.endsWith('.crdownload'));
-      if (created) {
+        .filter((f) => !existing.has(f) && f.endsWith('.json') && !f.endsWith('.crdownload'));
+      for (const created of candidates) {
         const full = path.join(clientDownloadDir, created);
         try {
           const raw = fs.readFileSync(full, 'utf8');
@@ -440,12 +442,11 @@ async function main() {
     const client1 = await openIsolatedClient(browserCdp, syncRoom, 'Peer-1', downloadDir);
     users5.push(client1);
     clientsToCleanup.push(client1);
-    // Remaining 4 join concurrently after starter board is seeded
-    const others = await Promise.all(
-      ['Peer-2', 'Peer-3', 'Peer-4', 'Peer-5'].map((name) =>
-        openIsolatedClient(browserCdp, syncRoom, name, downloadDir)
-      )
-    );
+    // Remaining 4 join with a short stagger so Windows Edge initializes all 4 incognito GPU windows cleanly
+    const others = [];
+    for (const name of ['Peer-2', 'Peer-3', 'Peer-4', 'Peer-5']) {
+      others.push(await openIsolatedClient(browserCdp, syncRoom, name, downloadDir));
+    }
     users5.push(...others);
     clientsToCleanup.push(...others);
 
