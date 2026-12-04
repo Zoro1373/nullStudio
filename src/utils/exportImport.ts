@@ -3,6 +3,7 @@ import type { CRDTStore } from '../store/crdt';
 import { escapeHtml } from './sanitize';
 import type {
   ExportJsonPayload,
+  ExportWorkerPayload,
   ExportWorkerRequest,
   ExportWorkerResponse
 } from '../workers/exportWorker';
@@ -42,7 +43,7 @@ function getExportWorker(): Worker {
     if (!job) return;
     pendingExportJobs.delete(msg.id);
 
-    if (!msg.ok) {
+    if ('error' in msg) {
       job.reject(new Error(msg.error || 'Worker export failed.'));
       return;
     }
@@ -67,7 +68,7 @@ function getExportWorker(): Worker {
   return worker;
 }
 
-function dispatchExportWorker(request: Omit<ExportWorkerRequest, 'id'>): Promise<Blob> {
+function dispatchExportWorker(request: ExportWorkerPayload): Promise<Blob> {
   const worker = getExportWorker();
   const id = nextExportRequestId++;
   const message = { ...request, id } as ExportWorkerRequest;

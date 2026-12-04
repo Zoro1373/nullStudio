@@ -3,7 +3,7 @@ import './styles/landing.css';
 import './styles/dashboard.css';
 import './styles/launchReel.css';
 import './styles/menubar.css';
-import { initTheme } from './utils/theme';
+import { initTheme, toggleTheme } from './utils/theme';
 import { CRDTStore } from './store/crdt';
 import { CanvasEngine } from './canvas/controller';
 import { CollaborativeToolbar } from './components/toolbar';
@@ -222,6 +222,7 @@ class CollaborativeCanvasApp {
     splitWorkspace?.classList.remove('dual-mode');
 
     if (this.primaryApp) {
+      try { this.primaryApp.toolbar.destroy(); } catch {}
       try { this.primaryApp.engine.destroy(); } catch {}
       try { this.primaryApp.store.destroy(); } catch {}
     }
@@ -229,9 +230,11 @@ class CollaborativeCanvasApp {
     try { this.studioRail?.destroy(); } catch {}
     this.studioRail = null;
     this.propertyInspector = null;
+    try { this.syncDrawer?.destroy(); } catch {}
+    try { this.presentationMode?.destroy(); } catch {}
 
-    ['layersPanelDrawer', 'dlqDrawer', 'syncDebuggerDrawer', 'collabDrawer', 'aiDrawer', 'contextualSelectionBar'].forEach((id) => {
-      document.getElementById(id)?.classList.remove('open');
+    ['layersPanelDrawer', 'dlqDrawer', 'syncDebuggerDrawer', 'collabDrawer', 'aiDrawer', 'contextualSelectionBar', 'workflowExecutionBar', 'aiWorkflowModal', 'templatesGalleryModal'].forEach((id) => {
+      document.getElementById(id)?.remove();
     });
 
     const mainContainer = document.getElementById('primaryCanvasContainer');
@@ -710,6 +713,13 @@ class CollaborativeCanvasApp {
           this.showToast('Shareable room URL copied to clipboard!', 'success');
         }
       },
+      onToggleTheme: () => {
+        const next = toggleTheme();
+        this.showToast(`Switched to ${next} theme`, 'info');
+      },
+      onBackToDashboard: () => {
+        this.showView('dashboard');
+      },
       onInstallApp: () => {
         if (this.deferredPwaPrompt) {
           this.deferredPwaPrompt.prompt();
@@ -881,23 +891,67 @@ class CollaborativeCanvasApp {
 
     toolbar.setLocalUser(userNameParam, '#3b82f6');
     toolbar.setZoom(engine.getCamera().zoom);
+    toolbar.setBoardTitle(roomParam);
+
+    fetch('/api/rooms')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const roomMeta = data?.rooms?.[roomParam];
+        if (roomMeta?.name && this.primaryApp?.toolbar === toolbar) {
+          toolbar.setBoardTitle(roomMeta.name);
+        }
+      })
+      .catch(() => {});
 
     engine.init(mainContainer);
     engine.setLocalUser(userNameParam, '#3b82f6');
 
+    const btnZoomOut = document.getElementById('btnZoomOut');
+    const btnZoomIn = document.getElementById('btnZoomIn');
+    const btnZoomFit = document.getElementById('btnZoomFit');
+    const zoomReadout = document.getElementById('zoomReadout');
+    if (btnZoomOut) {
+      btnZoomOut.onclick = () => {
+        const cam = engine.getCamera();
+        engine.setCamera(cam.x, cam.y, Math.max(0.15, cam.zoom / 1.2));
+      };
+    }
+    if (btnZoomIn) {
+      btnZoomIn.onclick = () => {
+        const cam = engine.getCamera();
+        engine.setCamera(cam.x, cam.y, Math.min(4.0, cam.zoom * 1.2));
+      };
+    }
+    if (btnZoomFit) {
+      btnZoomFit.onclick = () => engine.fitToContent();
+    }
+    if (zoomReadout) {
+      zoomReadout.onclick = () => {
+        const cam = engine.getCamera();
+        engine.setCamera(cam.x, cam.y, 1.0);
+      };
+    }
+
     if (typeof document !== 'undefined' && document.fonts) {
       void document.fonts.ready.then(() => {
-        engine.markAllElementsDirty();
+        if (this.primaryApp?.engine === engine) {
+          engine.markAllElementsDirty();
+        }
       });
       document.fonts.addEventListener?.('loadingdone', () => {
-        engine.markAllElementsDirty();
+        if (this.primaryApp?.engine === engine) {
+          engine.markAllElementsDirty();
+        }
       });
     }
 
-    document.getElementById('btnFitFooter')?.addEventListener('click', () => {
-      engine.fitToContent();
-      this.showToast('Framed whole process to screen', 'info');
-    });
+    const fitFooterBtn = document.getElementById('btnFitFooter');
+    if (fitFooterBtn) {
+      fitFooterBtn.onclick = () => {
+        engine.fitToContent();
+        this.showToast('Framed whole process to screen', 'info');
+      };
+    }
 
     // Bind Yjs changes to Engine incrementally (O(changed) per frame instead of full rebuild)
     store.onElementsChange((elements, changedIds, removedIds) => {

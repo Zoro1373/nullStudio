@@ -7,10 +7,18 @@ export class SyncDebuggerDrawer {
   private store: CRDTStore;
   private isOpen: boolean = false;
   private currentState: SyncDebugState;
+  private boundResolveConflict = (e: Event) => {
+    const { id, keepOther } = (e as CustomEvent).detail;
+    this.store.resolveConflict(id, keepOther);
+    this.updateContent();
+  };
 
   constructor(store: CRDTStore) {
     this.store = store;
     this.currentState = store.getSyncDebugState();
+
+    const existing = document.getElementById('syncDebuggerDrawer');
+    if (existing) existing.remove();
 
     this.container = document.createElement('div');
     this.container.id = 'syncDebuggerDrawer';
@@ -26,11 +34,12 @@ export class SyncDebuggerDrawer {
       }
     });
 
-    window.addEventListener('resolve-conflict', (e: Event) => {
-      const { id, keepOther } = (e as CustomEvent).detail;
-      this.store.resolveConflict(id, keepOther);
-      this.updateContent();
-    });
+    window.addEventListener('resolve-conflict', this.boundResolveConflict);
+  }
+
+  public destroy(): void {
+    window.removeEventListener('resolve-conflict', this.boundResolveConflict);
+    this.container.remove();
   }
 
   public toggle(): void {

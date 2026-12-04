@@ -10,11 +10,33 @@ export class PresentationMode {
   private slides: CanvasElement[] = [];
   private currentSlideIndex: number = 0;
   private presentationBar: HTMLElement | null = null;
+  private boundKeyDown = (e: KeyboardEvent) => {
+    if (!this.isPresenting) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this.exitPresentation();
+    } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+      e.preventDefault();
+      this.nextSlide();
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault();
+      this.prevSlide();
+    }
+  };
 
   constructor(engine: CanvasEngine, store: CRDTStore) {
     this.engine = engine;
     this.store = store;
-    this.setupKeyListeners();
+    window.addEventListener('keydown', this.boundKeyDown);
+  }
+
+  public destroy(): void {
+    window.removeEventListener('keydown', this.boundKeyDown);
+    if (this.isPresenting) {
+      this.exitPresentation();
+    }
+    this.presentationBar?.remove();
+    this.presentationBar = null;
   }
 
   public isPresentationActive(): boolean {
@@ -124,22 +146,6 @@ export class PresentationMode {
         message: cur?.text || '(no notes)',
         confirmLabel: 'Close'
       });
-    });
-  }
-
-  private setupKeyListeners(): void {
-    window.addEventListener('keydown', (e) => {
-      if (!this.isPresenting) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        this.exitPresentation();
-      } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
-        e.preventDefault();
-        this.nextSlide();
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-        e.preventDefault();
-        this.prevSlide();
-      }
     });
   }
 }

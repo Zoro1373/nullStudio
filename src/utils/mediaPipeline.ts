@@ -48,7 +48,7 @@ function getMediaWorker(): Worker {
     if (!job) return;
     pendingJobs.delete(msg.id);
 
-    if (!msg.ok) {
+    if ('error' in msg) {
       job.reject(new Error(msg.error || 'Worker failed to compress image.'));
       return;
     }

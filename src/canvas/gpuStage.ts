@@ -1,5 +1,6 @@
 import { Application, Container, Graphics, Sprite, Text, Texture, TilingSprite } from 'pixi.js';
 import type { CanvasElement } from '../types/canvas';
+import { getTheme, onThemeChange, type StudioTheme } from '../utils/theme';
 
 export interface GpuCameraState {
   x: number;
@@ -53,6 +54,9 @@ export class GpuStage {
   private isContextLost = false;
   private lastCamera: GpuCameraState = { x: 0, y: 0, zoom: 1 };
   private onTextureReadyCallback?: (elementIds: string[]) => void;
+  private currentTheme: StudioTheme = getTheme();
+  private unsubscribeTheme: (() => void) | null = null;
+  private textElementIds = new Set<string>();
 
   private boundContextLost = (e: Event) => {
     e.preventDefault();
@@ -72,6 +76,54 @@ export class GpuStage {
     this.worldContainer = new Container();
     this.worldContainer.label = 'world-stage';
     this.worldContainer.sortableChildren = true;
+    this.unsubscribeTheme = onThemeChange((theme) => this.applyTheme(theme));
+  }
+
+  private getThemeBgHex(theme: StudioTheme): number {
+    return theme === 'dark' ? 0x111214 : 0xfafafa;
+  }
+
+  private createDotGridTextureForTheme(theme: StudioTheme): Texture {
+    const tileCanvas = document.createElement('canvas');
+    tileCanvas.width = 64;
+    tileCanvas.height = 64;
+    const tctx = tileCanvas.getContext('2d');
+    if (tctx) {
+      tctx.clearRect(0, 0, 64, 64);
+      tctx.fillStyle = theme === 'dark' ? 'rgba(232, 231, 239, 0.11)' : 'rgba(20, 19, 26, 0.12)';
+      tctx.beginPath();
+      tctx.arc(4, 4, 2.3, 0, Math.PI * 2);
+      tctx.fill();
+    }
+    return Texture.from(tileCanvas);
+  }
+
+  public applyTheme(theme: StudioTheme): void {
+    this.currentTheme = theme;
+    if (!this.isInitialized || this.isDestroyed || !this.app) return;
+
+    this.app.renderer.background.color = this.getThemeBgHex(theme);
+
+    if (this.dotGridSprite) {
+      const oldTex = this.dotGridTexture;
+      const nextTex = this.createDotGridTextureForTheme(theme);
+      this.dotGridTexture = nextTex;
+      this.dotGridSprite.texture = nextTex;
+      if (oldTex) oldTex.destroy(true);
+    }
+
+    const textFill = theme === 'dark' ? '#ededef' : '#141518';
+    for (const id of this.textElementIds) {
+      const container = this.displayObjects.get(id);
+      if (!container) continue;
+      for (const child of container.children) {
+        if (child instanceof Text) {
+          child.style.fill = textFill;
+        }
+      }
+    }
+
+    this.render();
   }
 
   public setOnTextureReady(cb: (elementIds: string[]) => void): void {
@@ -105,7 +157,7 @@ export class GpuStage {
         autoDensity: true,
         antialias: true,
         preference: 'webgl',
-        backgroundColor: 0xf5f3ee,
+        backgroundColor: this.getThemeBgHex(this.currentTheme),
         backgroundAlpha: 1,
         autoStart: false
       });
@@ -119,7 +171,7 @@ export class GpuStage {
         autoDensity: true,
         antialias: true,
         preference: ['webgl', 'canvas'],
-        backgroundColor: 0xf5f3ee,
+        backgroundColor: this.getThemeBgHex(this.currentTheme),
         backgroundAlpha: 1,
         autoStart: false
       });
@@ -142,19 +194,7 @@ export class GpuStage {
 
   private initDotGrid(): void {
     if (!this.app) return;
-    const tileCanvas = document.createElement('canvas');
-    // 2x supersampled 32x32 world dot tile
-    tileCanvas.width = 64;
-    tileCanvas.height = 64;
-    const tctx = tileCanvas.getContext('2d');
-    if (tctx) {
-      tctx.clearRect(0, 0, 64, 64);
-      tctx.fillStyle = 'rgba(17, 17, 17, 0.14)';
-      tctx.beginPath();
-      tctx.arc(4, 4, 2.3, 0, Math.PI * 2);
-      tctx.fill();
-    }
-    this.dotGridTexture = Texture.from(tileCanvas);
+    this.dotGridTexture = this.createDotGridTextureForTheme(this.currentTheme);
     this.dotGridSprite = new TilingSprite({
       texture: this.dotGridTexture,
       width: this.viewportWidth,
@@ -284,6 +324,7 @@ export class GpuStage {
 
       container.zIndex = CONNECTOR_Z_BASE + (el.zIndex || 0);
       container.alpha = el.opacity !== undefined ? el.opacity : 1;
+      this.textElementIds.delete(el.id);
 
       if (!prevMeta || prevMeta.visualSignature !== sig) {
         this.clearContainerChildren(container);
@@ -320,6 +361,9 @@ export class GpuStage {
       container.zIndex = SHAPE_Z_BASE + (el.zIndex || 0);
       container.alpha = el.opacity !== undefined ? el.opacity : 1;
     }
+
+    if (el.type === 'text') this.textElementIds.add(el.id);
+    else this.textElementIds.delete(el.id);
 
     if (!prevMeta || prevMeta.visualSignature !== sig) {
       this.clearContainerChildren(container);
@@ -363,6 +407,7 @@ export class GpuStage {
       el.textAlign || 'left',
       el.imageUrl || '',
       texLoaded,
+      el.type === 'text' ? this.currentTheme : '',
       el.locked ? 1 : 0,
       taskSig,
       commentsSig,
@@ -558,7 +603,7 @@ export class GpuStage {
         fontFamily,
         fontSize,
         fontWeight: '600',
-        fill: '#0f172a',
+        fill: el.type === 'text' ? (this.currentTheme === 'dark' ? '#ededef' : '#141518') : '#0f172a',
         align,
         lineHeight,
         wordWrap: true,
@@ -968,6 +1013,9 @@ export class GpuStage {
   }
 
   public destroy(): void {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
+    this.textElementIds.clear();
     this.isDestroyed = true;
     this.isInitialized = false;
 

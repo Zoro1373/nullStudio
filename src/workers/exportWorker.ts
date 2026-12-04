@@ -31,6 +31,12 @@ export type ExportWorkerRequest =
       payload: ExportJsonPayload;
     };
 
+export type ExportWorkerPayload = ExportWorkerRequest extends infer T
+  ? T extends ExportWorkerRequest
+    ? Omit<T, 'id'>
+    : never
+  : never;
+
 export interface ExportWorkerSuccessResponse {
   id: number;
   ok: true;

@@ -52,6 +52,10 @@ const TAB_META: Record<StudioTabId, { label: string; subtitle: string }> = {
   }
 };
 
+function isAddableElementTool(tool: StudioToolId): tool is 'sticky' | 'rectangle' | 'circle' | 'text' | 'frame' {
+  return tool === 'sticky' || tool === 'rectangle' || tool === 'circle' || tool === 'text' || tool === 'frame';
+}
+
 export class StudioRail {
   private container: HTMLElement;
   private callbacks: StudioRailCallbacks;
@@ -490,7 +494,7 @@ export class StudioRail {
         if (!tool) return;
         this.setTool(tool);
         this.callbacks.onToolSelect(tool);
-        if (['sticky', 'rectangle', 'circle', 'text', 'frame'].includes(tool)) {
+        if (isAddableElementTool(tool)) {
           this.callbacks.onAddElement(tool, this.currentColor);
         }
       });

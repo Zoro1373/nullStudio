@@ -1,5 +1,6 @@
 import { SpatialGrid } from './spatialIndex';
 import { GpuStage } from './gpuStage';
+import { getTheme, onThemeChange } from '../utils/theme';
 import type {
   CanvasController,
   CanvasElement,
@@ -143,9 +144,16 @@ export class CanvasEngine implements CanvasController {
   // Bound window listeners so destroy() cleans them up cleanly
   private boundPointerMove = (e: PointerEvent) => this.handlePointerMove(e);
   private boundPointerUp = (e: PointerEvent) => this.handlePointerUp(e);
+  private unsubscribeTheme: (() => void) | null = null;
 
   constructor(callbacks: CanvasCallbacks = {}) {
     this.callbacks = callbacks;
+    this.unsubscribeTheme = onThemeChange(() => {
+      this.dotPattern = null;
+      this.dotPatternStep = 0;
+      this.minimapDirty = true;
+      this.renderDirty = true;
+    });
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'canvas-viewport overlay-stage-canvas';
     this.canvas.style.display = 'block';
@@ -663,7 +671,7 @@ export class CanvasEngine implements CanvasController {
     out.height = this.canvas.height;
     const octx = out.getContext('2d');
     if (!octx) return this.canvas.toDataURL('image/png');
-    octx.fillStyle = '#F5F3EE';
+    octx.fillStyle = getTheme() === 'dark' ? '#111214' : '#FAFAFA';
     octx.fillRect(0, 0, out.width, out.height);
     if (this.gpuCanvas && this.gpuStage?.isReady()) {
       this.gpuStage.render();
@@ -994,7 +1002,7 @@ export class CanvasEngine implements CanvasController {
       const pctx = this.dotPatternCanvas.getContext('2d');
       if (pctx) {
         pctx.clearRect(0, 0, tileSize, tileSize);
-        pctx.fillStyle = 'rgba(17, 17, 17, 0.14)';
+        pctx.fillStyle = getTheme() === 'dark' ? 'rgba(232, 231, 239, 0.11)' : 'rgba(20, 19, 26, 0.12)';
         const r = Math.max(1, 1.15 * zoom);
         pctx.beginPath();
         pctx.arc(r + 1, r + 1, r, 0, Math.PI * 2);
@@ -1784,9 +1792,10 @@ export class CanvasEngine implements CanvasController {
       }
     }
 
+    const isDark = getTheme() === 'dark';
     this.ctx.save();
-    this.ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-    this.ctx.strokeStyle = '#CFCBC0';
+    this.ctx.fillStyle = isDark ? 'rgba(24, 25, 28, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+    this.ctx.strokeStyle = isDark ? 'rgba(237, 237, 239, 0.14)' : '#CFCBC0';
     this.ctx.lineWidth = 1.2;
     this.ctx.beginPath();
     this.ctx.roundRect(mapX, mapY, mapW, mapH, 8);
@@ -1859,7 +1868,7 @@ export class CanvasEngine implements CanvasController {
     const sy = e.clientY - rect.top;
     const world = this.screenToWorld(sx, sy);
 
-    if (e.button === 1 || this.spacePanPressed || this.currentTool === 'pan' || (e.shiftKey && this.currentTool === 'pan')) {
+    if (e.button === 1 || this.spacePanPressed || this.currentTool === 'pan') {
       this.isPanning = true;
       this.panStart = { x: e.clientX, y: e.clientY };
       this.cameraStart = { ...this.camera };
@@ -2470,6 +2479,8 @@ export class CanvasEngine implements CanvasController {
   }
 
   public destroy(): void {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);
