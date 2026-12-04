@@ -79,6 +79,9 @@ export class CRDTStore {
   private dirtyElementIds = new Set<string>();
   private removedElementIds = new Set<string>();
   private fullRebuildNeeded = true;
+  private pendingNotifyChangedIds = new Set<string>();
+  private pendingNotifyRemovedIds = new Set<string>();
+  private pendingNotifyFullRebuild = false;
   private notifyRafScheduled = false;
   private awarenessRafScheduled = false;
   private peersMap = new Map<number, UserPresence>();
@@ -121,29 +124,53 @@ export class CRDTStore {
       trackedOrigins: new Set([this.localOrigin, ORIGINS.RESTORE])
     });
 
+    let idbReady = false;
+    let settledInitialSync = false;
+    const settleSynced = (val: boolean) => {
+      if (settledInitialSync) return;
+      settledInitialSync = true;
+      this.resolveSynced(val);
+    };
+
     // 3. Local Offline Persistence via IndexedDB (P0: Offline-first)
     if (options.enableIndexedDB !== false) {
       try {
         this.idbPersistence = new IndexeddbPersistence(this.roomName, this.ydoc);
         this.idbPersistence.on('synced', () => {
+          idbReady = true;
           this.isSynced = true;
           this.fullRebuildNeeded = true;
-          this.resolveSynced(true);
           this.scheduleElementsNotification();
           this.notifySyncDebug();
+          if (this.elements.size > 0 || !this.wsProvider || this.wsProvider.synced) {
+            settleSynced(true);
+          } else {
+            // Fresh empty local DB while WS is connecting: wait briefly for initial room sync so peers don't duplicate starter elements
+            setTimeout(() => settleSynced(true), 1200);
+          }
         });
       } catch (err) {
         console.warn('IndexedDB persistence init failed:', err);
-        this.resolveSynced(false);
+        idbReady = true;
+        settleSynced(false);
       }
     } else {
-      this.resolveSynced(true);
+      idbReady = true;
+      settleSynced(true);
     }
 
     // 4. Primary Transport: WebSocket Relay (port 3000)
     const wsUrl = options.serverUrl || (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host;
     try {
       this.wsProvider = new WebsocketProvider(wsUrl, this.roomName, this.ydoc, { connect: true });
+
+      this.wsProvider.on('sync', (isSynced: boolean) => {
+        if (isSynced && idbReady) {
+          this.fullRebuildNeeded = true;
+          this.scheduleElementsNotification();
+          settleSynced(true);
+        }
+      });
 
       this.wsProvider.on('status', (event: { status: 'connecting' | 'connected' | 'disconnected' }) => {
         if (event.status === 'connected') {
@@ -254,7 +281,7 @@ export class CRDTStore {
         this.dirtyElementIds.add(elId);
         this.removedElementIds.delete(elId);
 
-        if (isUndoRedo) {
+        if (isUndoRedo || tr.origin === ORIGINS.RESTORE) {
           this.activeConflicts.delete(elId);
           for (const key of ['x', 'y', 'width', 'height', 'color', 'rotation', 'opacity']) {
             if (elementMap.has(key)) {
@@ -1178,7 +1205,7 @@ export class CRDTStore {
       if (nested) {
         this.ydoc.transact(() => {
           nested.set(conflict.field, conflict.losing);
-        }, this.localOrigin);
+        }, ORIGINS.RESTORE);
       }
     }
     this.activeConflicts.delete(elementId);
@@ -1450,7 +1477,7 @@ export class CRDTStore {
     };
   }
 
-  private syncDirtyElements(): { changedIds: Set<string>; removedIds: Set<string>; fullRebuild: boolean } {
+  private syncDirtyElements(): void {
     const now = Date.now();
     if (this.fullRebuildNeeded) {
       this.cachedElements.clear();
@@ -1461,15 +1488,16 @@ export class CRDTStore {
       this.dirtyElementIds.clear();
       this.removedElementIds.clear();
       this.fullRebuildNeeded = false;
-      return { changedIds: new Set(), removedIds: new Set(), fullRebuild: true };
+      this.pendingNotifyFullRebuild = true;
+      this.pendingNotifyChangedIds.clear();
+      this.pendingNotifyRemovedIds.clear();
+      return;
     }
-
-    const changedIds = new Set<string>();
-    const removedIds = new Set<string>();
 
     this.removedElementIds.forEach((id) => {
       if (this.cachedElements.delete(id)) {
-        removedIds.add(id);
+        this.pendingNotifyRemovedIds.add(id);
+        this.pendingNotifyChangedIds.delete(id);
       }
     });
     this.removedElementIds.clear();
@@ -1477,20 +1505,25 @@ export class CRDTStore {
     this.dirtyElementIds.forEach((id) => {
       const nested = this.elements.get(id);
       if (!nested) {
-        if (this.cachedElements.delete(id)) removedIds.add(id);
+        if (this.cachedElements.delete(id)) {
+          this.pendingNotifyRemovedIds.add(id);
+          this.pendingNotifyChangedIds.delete(id);
+        }
         return;
       }
       const projected = this.projectElement(nested, id, now);
       if (!projected) {
-        if (this.cachedElements.delete(id)) removedIds.add(id);
+        if (this.cachedElements.delete(id)) {
+          this.pendingNotifyRemovedIds.add(id);
+          this.pendingNotifyChangedIds.delete(id);
+        }
       } else {
         this.cachedElements.set(id, projected);
-        changedIds.add(id);
+        this.pendingNotifyChangedIds.add(id);
+        this.pendingNotifyRemovedIds.delete(id);
       }
     });
     this.dirtyElementIds.clear();
-
-    return { changedIds, removedIds, fullRebuild: false };
   }
 
   public getAllElements(): Map<string, CanvasElement> {
@@ -1553,8 +1586,13 @@ export class CRDTStore {
       this.notifyRafScheduled = false;
       this.notifyElementsChanged();
     };
-    if (typeof requestAnimationFrame === 'function') {
+    const canRaf =
+      typeof requestAnimationFrame === 'function' &&
+      (typeof document === 'undefined' || !document.hidden);
+    if (canRaf) {
       requestAnimationFrame(run);
+    } else if (typeof setTimeout === 'function') {
+      setTimeout(run, 16);
     } else {
       queueMicrotask(run);
     }
@@ -1567,8 +1605,13 @@ export class CRDTStore {
       this.awarenessRafScheduled = false;
       this.awarenessListeners.forEach((cb) => cb(this.peersMap));
     };
-    if (typeof requestAnimationFrame === 'function') {
+    const canRaf =
+      typeof requestAnimationFrame === 'function' &&
+      (typeof document === 'undefined' || !document.hidden);
+    if (canRaf) {
       requestAnimationFrame(run);
+    } else if (typeof setTimeout === 'function') {
+      setTimeout(run, 16);
     } else {
       queueMicrotask(run);
     }
@@ -1590,10 +1633,19 @@ export class CRDTStore {
   }
 
   private notifyElementsChanged(): void {
-    const { changedIds, removedIds, fullRebuild } = this.syncDirtyElements();
-    if (!fullRebuild && changedIds.size === 0 && removedIds.size === 0) return;
-    const cIds = fullRebuild ? undefined : changedIds;
-    const rIds = fullRebuild ? undefined : removedIds;
+    this.syncDirtyElements();
+    if (
+      !this.pendingNotifyFullRebuild &&
+      this.pendingNotifyChangedIds.size === 0 &&
+      this.pendingNotifyRemovedIds.size === 0
+    ) {
+      return;
+    }
+    const cIds = this.pendingNotifyFullRebuild ? undefined : new Set(this.pendingNotifyChangedIds);
+    const rIds = this.pendingNotifyFullRebuild ? undefined : new Set(this.pendingNotifyRemovedIds);
+    this.pendingNotifyFullRebuild = false;
+    this.pendingNotifyChangedIds.clear();
+    this.pendingNotifyRemovedIds.clear();
     this.elementListeners.forEach((cb) => cb(this.cachedElements, cIds, rIds));
   }
 

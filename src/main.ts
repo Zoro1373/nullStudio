@@ -119,11 +119,17 @@ class CollaborativeCanvasApp {
     const urlParams = new URLSearchParams(window.location.search);
     const roomParam = urlParams.get('room') || 'hackathon';
     const userNameParam = urlParams.get('user') || 'Alice (Client A)';
+    const wsServerUrl =
+      urlParams.get('ws') ||
+      (import.meta.env.DEV && window.location.port !== '3000'
+        ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:3000`
+        : undefined);
 
     const store = new CRDTStore({
       roomName: roomParam,
       userName: userNameParam,
       userColor: '#3b82f6',
+      serverUrl: wsServerUrl,
       enableWebrtc: false
     });
 
@@ -973,10 +979,18 @@ class CollaborativeCanvasApp {
     secondaryPanel?.addEventListener('pointerenter', () => { this.activeClient = 'secondary'; });
     secondaryPanel?.addEventListener('pointerdown', () => { this.activeClient = 'secondary'; });
 
+    const urlParams = new URLSearchParams(window.location.search);
+    const wsServerUrl =
+      urlParams.get('ws') ||
+      (import.meta.env.DEV && window.location.port !== '3000'
+        ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:3000`
+        : undefined);
+
     const store = new CRDTStore({
       roomName: this.primaryApp.store.roomName,
       userName: 'Bob (Client B)',
       userColor: '#ec4899',
+      serverUrl: wsServerUrl,
       enableWebrtc: false
     });
 
