@@ -1,9 +1,11 @@
 const http = require('http');
+const https = require('https');
+const dns = require('dns');
+const net = require('net');
 const path = require('path');
 const fs = require('fs');
 const fsPromises = require('fs/promises');
 const crypto = require('crypto');
-const url = require('url');
 const WebSocket = require('ws');
 const Y = require('yjs');
 const decoding = require('lib0/dist/decoding.cjs');
@@ -17,6 +19,327 @@ const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_UPSTREAM_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+// Tombstones for explicitly deleted rooms to reject late WS reconnects or disk rewrites
+const deletedRooms = new Set();
+
+function isValidRoomId(roomId) {
+  return typeof roomId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(roomId);
+}
+
+function resolveBackupPaths(roomId) {
+  if (!isValidRoomId(roomId)) return null;
+  const resolvedDir = path.resolve(BACKUPS_DIR);
+  const snapshotPath = path.resolve(resolvedDir, `${roomId}_snapshot.bin`);
+  const journalPath = path.resolve(resolvedDir, `${roomId}_journal.bin`);
+  const tmpSnapPath = path.resolve(resolvedDir, `${roomId}_snapshot.bin.tmp`);
+  if (
+    !snapshotPath.startsWith(resolvedDir + path.sep) ||
+    !journalPath.startsWith(resolvedDir + path.sep) ||
+    !tmpSnapPath.startsWith(resolvedDir + path.sep)
+  ) {
+    return null;
+  }
+  return { snapshotPath, journalPath, tmpSnapPath };
+}
+
+function isBlockedIpv4Bytes(a, b, c, _d) {
+  if (a === 0) return true; // 0.0.0.0/8 ("this" network)
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 (IETF protocol)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function parseIpv6ToHextets(ip) {
+  let clean = String(ip || '').split('%')[0].toLowerCase();
+  if (!clean) return null;
+
+  // Handle embedded IPv4 tail if present (e.g. ::ffff:127.0.0.1)
+  const lastColon = clean.lastIndexOf(':');
+  let embeddedIpv4Hextets = null;
+  if (lastColon !== -1 && clean.slice(lastColon + 1).includes('.')) {
+    const ipv4Part = clean.slice(lastColon + 1);
+    if (!net.isIPv4(ipv4Part)) return null;
+    const octs = ipv4Part.split('.').map(Number);
+    embeddedIpv4Hextets = [((octs[0] << 8) | octs[1]) & 0xffff, ((octs[2] << 8) | octs[3]) & 0xffff];
+    clean = clean.slice(0, lastColon);
+    if (clean.endsWith(':')) {
+      clean = `${clean}0`; // preserve trailing :: before trimming placeholder later
+    }
+  }
+
+  const dblIdx = clean.indexOf('::');
+  if (dblIdx !== -1 && clean.indexOf('::', dblIdx + 2) !== -1) return null;
+
+  const targetLen = embeddedIpv4Hextets ? 6 : 8;
+  let hextets = [];
+
+  if (dblIdx !== -1) {
+    const leftRaw = clean.slice(0, dblIdx);
+    let rightRaw = clean.slice(dblIdx + 2);
+    if (embeddedIpv4Hextets && rightRaw === '0' && clean.endsWith('::0')) {
+      rightRaw = '';
+    }
+    const left = leftRaw ? leftRaw.split(':') : [];
+    const right = rightRaw ? rightRaw.split(':') : [];
+    const fill = targetLen - (left.length + right.length);
+    if (fill < 0) return null;
+    const leftNums = left.map((h) => parseInt(h, 16));
+    const rightNums = right.map((h) => parseInt(h, 16));
+    if ([...leftNums, ...rightNums].some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null;
+    hextets = [...leftNums, ...new Array(fill).fill(0), ...rightNums];
+  } else {
+    const parts = clean.split(':');
+    if (parts.length !== targetLen) return null;
+    hextets = parts.map((h) => parseInt(h, 16));
+    if (hextets.some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null;
+  }
+
+  if (embeddedIpv4Hextets) {
+    hextets.push(...embeddedIpv4Hextets);
+  }
+  return hextets.length === 8 ? hextets : null;
+}
+
+function isBlockedIp(rawIp) {
+  const clean = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0];
+  const ipVersion = net.isIP(clean);
+  if (ipVersion === 4) {
+    const [a, b, c, d] = clean.split('.').map(Number);
+    return isBlockedIpv4Bytes(a, b, c, d);
+  }
+  if (ipVersion === 6) {
+    const h = parseIpv6ToHextets(clean);
+    if (!h) return true;
+    const allZero = h.every((x) => x === 0);
+    const isLoopback = h.slice(0, 7).every((x) => x === 0) && h[7] === 1;
+    if (allZero || isLoopback) return true; // :: and ::1
+    if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+    if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+
+    // IPv4-mapped (::ffff:w.x.y.z) or IPv4-compatible (::w.x.y.z) or NAT64 (64:ff9b::/96)
+    const isIpv4Mapped = h.slice(0, 5).every((x) => x === 0) && (h[5] === 0xffff || h[5] === 0);
+    const isNat64 = h[0] === 0x0064 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0);
+    if (isIpv4Mapped || isNat64) {
+      const a = (h[6] >> 8) & 0xff;
+      const b = h[6] & 0xff;
+      const c = (h[7] >> 8) & 0xff;
+      const d = h[7] & 0xff;
+      return isBlockedIpv4Bytes(a, b, c, d);
+    }
+    return false;
+  }
+  return true; // Unknown/invalid IP string is blocked by default
+}
+
+function isBlockedHostname(hostname) {
+  const lower = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!lower) return true;
+  if (
+    lower === 'localhost' ||
+    lower === 'ip6-localhost' ||
+    lower === 'ip6-loopback' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.arpa')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+class SsrfPolicyError extends Error {
+  constructor(message, statusCode = 403) {
+    super(message);
+    this.name = 'SsrfPolicyError';
+    this.statusCode = statusCode;
+    this.blocked = statusCode === 403;
+  }
+}
+
+async function resolveAndPinUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    throw new SsrfPolicyError('Invalid target URL', 400);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new SsrfPolicyError('Only http and https protocols are allowed', 400);
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new SsrfPolicyError('URLs with embedded credentials are not allowed', 400);
+  }
+
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!hostname || isBlockedHostname(hostname)) {
+    throw new SsrfPolicyError(`Blocked target host "${hostname || '(empty)'}" by SSRF policy`, 403);
+  }
+
+  let pinned;
+  const literalFamily = net.isIP(hostname);
+  if (literalFamily) {
+    if (isBlockedIp(hostname)) {
+      throw new SsrfPolicyError(`Blocked internal/private IP "${hostname}" by SSRF policy`, 403);
+    }
+    pinned = { address: hostname.split('%')[0], family: literalFamily };
+  } else {
+    let records;
+    try {
+      records = await dns.promises.lookup(hostname, { all: true, verbatim: true });
+    } catch (err) {
+      const lookupErr = new Error(`DNS resolution failed for "${hostname}": ${err.message}`);
+      lookupErr.statusCode = 502;
+      throw lookupErr;
+    }
+    if (!records || records.length === 0) {
+      const emptyErr = new Error(`No DNS records resolved for "${hostname}"`);
+      emptyErr.statusCode = 502;
+      throw emptyErr;
+    }
+    for (const rec of records) {
+      if (isBlockedIp(rec.address)) {
+        throw new SsrfPolicyError(
+          `Blocked target "${hostname}" because resolved IP "${rec.address}" is internal/private`,
+          403
+        );
+      }
+    }
+    pinned = { address: records[0].address, family: records[0].family };
+  }
+
+  return { parsed, pinned };
+}
+
+async function safePinnedHttpRequest({ targetUrl, method = 'GET', headers = {}, body = null, timeoutMs = 8000 }) {
+  const { parsed, pinned } = await resolveAndPinUrl(targetUrl);
+  const safeTimeout = Math.min(Math.max(Number(timeoutMs) || 8000, 500), 30000);
+  const upperMethod = String(method || 'GET').toUpperCase();
+
+  const sanitizedHeaders = {};
+  if (headers && typeof headers === 'object') {
+    for (const [k, v] of Object.entries(headers)) {
+      const lk = String(k).toLowerCase();
+      if (lk === 'host' || lk === 'content-length' || lk === 'connection' || lk === 'transfer-encoding') {
+        continue;
+      }
+      if (v !== undefined && v !== null) {
+        sanitizedHeaders[k] = String(v);
+      }
+    }
+  }
+  if (!sanitizedHeaders['User-Agent'] && !sanitizedHeaders['user-agent']) {
+    sanitizedHeaders['User-Agent'] = 'CollabCanvas-Engine/2.0';
+  }
+
+  let bodyBuffer = null;
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(upperMethod) && body !== null && body !== undefined) {
+    const rawStr = typeof body === 'string' ? body : JSON.stringify(body);
+    bodyBuffer = Buffer.from(rawStr, 'utf8');
+    if (!sanitizedHeaders['Content-Type'] && !sanitizedHeaders['content-type']) {
+      sanitizedHeaders['Content-Type'] = 'application/json';
+    }
+    sanitizedHeaders['Content-Length'] = String(bodyBuffer.length);
+  }
+
+  const transport = parsed.protocol === 'https:' ? https : http;
+  const pinnedLookup = (_hostname, optsOrCb, maybeCb) => {
+    const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+    const opts = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
+    if (opts && opts.all) {
+      return cb(null, [{ address: pinned.address, family: pinned.family }]);
+    }
+    return cb(null, pinned.address, pinned.family);
+  };
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const req = transport.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
+        port: parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: upperMethod,
+        headers: sanitizedHeaders,
+        lookup: pinnedLookup,
+        autoSelectFamily: false,
+        agent: false,
+        timeout: safeTimeout
+      },
+      (upstreamRes) => {
+        const status = upstreamRes.statusCode || 0;
+        if (status >= 300 && status < 400) {
+          upstreamRes.resume();
+          req.destroy();
+          return finishErr(
+            new SsrfPolicyError(`Blocked HTTP ${status} redirect by SSRF policy`, 403)
+          );
+        }
+
+        const chunks = [];
+        let totalBytes = 0;
+        upstreamRes.on('data', (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_UPSTREAM_RESPONSE_BYTES) {
+            upstreamRes.destroy();
+            const sizeErr = new Error('Upstream response exceeded 5 MB limit');
+            sizeErr.statusCode = 502;
+            return finishErr(sizeErr);
+          }
+          chunks.push(chunk);
+        });
+        upstreamRes.on('end', () => {
+          if (settled) return;
+          settled = true;
+          resolve({
+            status,
+            statusText: upstreamRes.statusMessage || '',
+            ok: status >= 200 && status < 300,
+            text: Buffer.concat(chunks).toString('utf8'),
+            pinnedIp: pinned.address
+          });
+        });
+        upstreamRes.on('error', (err) => finishErr(err));
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timed out'));
+    });
+
+    req.on('error', (err) => {
+      if (err && err.message === 'Request timed out') {
+        err.name = 'AbortError';
+      }
+      finishErr(err);
+    });
+
+    if (bodyBuffer) {
+      req.write(bodyBuffer);
+    }
+    req.end();
+  });
+}
 
 // Ensure storage directories exist
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -44,9 +367,17 @@ function saveRoomsMetadata() {
 // Durable Non-Blocking Server-Side Persistence for Yjs Documents (batched async I/O for 1,000+ concurrent clients)
 const filePersistence = {
   bindState: async (docName, ydoc) => {
+    if (deletedRooms.has(docName) || ydoc._deleted) return;
     const safeName = docName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const snapshotPath = path.join(BACKUPS_DIR, `${safeName}_snapshot.bin`);
-    const journalPath = path.join(BACKUPS_DIR, `${safeName}_journal.bin`);
+    const resolvedDir = path.resolve(BACKUPS_DIR);
+    const snapshotPath = path.resolve(resolvedDir, `${safeName}_snapshot.bin`);
+    const journalPath = path.resolve(resolvedDir, `${safeName}_journal.bin`);
+    if (
+      !snapshotPath.startsWith(resolvedDir + path.sep) ||
+      !journalPath.startsWith(resolvedDir + path.sep)
+    ) {
+      return;
+    }
 
     // 1. Restore from latest snapshot if exists
     if (fs.existsSync(snapshotPath)) {
@@ -86,6 +417,11 @@ const filePersistence = {
 
     const flushJournal = async () => {
       flushTimer = null;
+      if (ydoc._deleted || deletedRooms.has(docName)) {
+        pendingBuffers = [];
+        pendingUpdateCount = 0;
+        return;
+      }
       if (isFlushing || pendingBuffers.length === 0) return;
       isFlushing = true;
       const batch = Buffer.concat(pendingBuffers);
@@ -97,7 +433,7 @@ const filePersistence = {
         await fs.promises.appendFile(journalPath, batch);
         totalUpdatesSinceCompact += countBatch;
 
-        if (totalUpdatesSinceCompact >= 500) {
+        if (totalUpdatesSinceCompact >= 500 && !ydoc._deleted && !deletedRooms.has(docName)) {
           totalUpdatesSinceCompact = 0;
           const fullSnapshot = Y.encodeStateAsUpdate(ydoc);
           const tmpSnap = snapshotPath + '.tmp';
@@ -109,15 +445,24 @@ const filePersistence = {
         console.error(`Failed to flush journal for ${docName}:`, e);
       } finally {
         isFlushing = false;
-        if (pendingBuffers.length > 0 && !flushTimer) {
+        if (pendingBuffers.length > 0 && !flushTimer && !ydoc._deleted && !deletedRooms.has(docName)) {
           flushTimer = setTimeout(flushJournal, 100);
         }
       }
     };
 
     ydoc._flushPersistence = flushJournal;
+    ydoc._cancelPersistence = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      pendingBuffers = [];
+      pendingUpdateCount = 0;
+    };
 
     ydoc.on('update', (update) => {
+      if (ydoc._deleted || deletedRooms.has(docName)) return;
       const header = Buffer.allocUnsafe(4);
       header.writeUInt32BE(update.length, 0);
       pendingBuffers.push(header, Buffer.from(update));
@@ -129,13 +474,22 @@ const filePersistence = {
     });
   },
   writeState: async (docName, ydoc) => {
+    if (ydoc._deleted || deletedRooms.has(docName)) return;
     const safeName = docName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const snapshotPath = path.join(BACKUPS_DIR, `${safeName}_snapshot.bin`);
-    const journalPath = path.join(BACKUPS_DIR, `${safeName}_journal.bin`);
+    const resolvedDir = path.resolve(BACKUPS_DIR);
+    const snapshotPath = path.resolve(resolvedDir, `${safeName}_snapshot.bin`);
+    const journalPath = path.resolve(resolvedDir, `${safeName}_journal.bin`);
+    if (
+      !snapshotPath.startsWith(resolvedDir + path.sep) ||
+      !journalPath.startsWith(resolvedDir + path.sep)
+    ) {
+      return;
+    }
     try {
       if (typeof ydoc._flushPersistence === 'function') {
         await ydoc._flushPersistence();
       }
+      if (ydoc._deleted || deletedRooms.has(docName)) return;
       const fullSnapshot = Y.encodeStateAsUpdate(ydoc);
       const tmpSnap = snapshotPath + '.tmp';
       await fs.promises.writeFile(tmpSnap, Buffer.from(fullSnapshot));
@@ -244,7 +598,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const parsedUrl = url.parse(req.url, true);
+  const parsedUrl = new URL(req.url || '/', 'http://localhost');
   const pathname = parsedUrl.pathname;
 
   // 1. Health check
@@ -348,23 +702,55 @@ const server = http.createServer(async (req, res) => {
 
   // 2. Room Management & RBAC API
   if (pathname === '/api/rooms' && req.method === 'GET') {
-    return sendJson(res, 200, { rooms: roomsMetadata });
+    const normalizedRooms = {};
+    for (const [id, meta] of Object.entries(roomsMetadata)) {
+      if (!meta || typeof meta !== 'object') continue;
+      const activeDoc = docs ? docs.get(id) : null;
+      normalizedRooms[id] = {
+        ...meta,
+        id: meta.id || id,
+        workspace: meta.workspace || 'Core Studio',
+        activePeers: activeDoc && activeDoc.conns ? activeDoc.conns.size : 0
+      };
+    }
+    return sendJson(res, 200, { rooms: normalizedRooms });
   }
 
   if (pathname === '/api/rooms' && req.method === 'POST') {
     try {
       const body = await readRequestBody(req);
-      const roomId = body.roomId || 'board-v1-' + Math.random().toString(36).substring(2, 9);
-      const name = body.name || 'Untitled Workspace';
-      const owner = body.owner || 'Alice';
+      const roomId = body.roomId
+        ? String(body.roomId).trim()
+        : 'board-v1-' + Math.random().toString(36).substring(2, 9);
+      if (!isValidRoomId(roomId)) {
+        return sendJson(res, 400, {
+          error: 'Invalid roomId. Only 1-80 alphanumeric characters, hyphens, and underscores are allowed.'
+        });
+      }
 
+      const name =
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim().slice(0, 120)
+          : 'Untitled Workspace';
+      const owner =
+        typeof body.owner === 'string' && body.owner.trim()
+          ? body.owner.trim().slice(0, 80)
+          : 'Alice';
+      const workspace =
+        typeof body.workspace === 'string' && body.workspace.trim()
+          ? body.workspace.trim().slice(0, 60)
+          : 'Core Studio';
+
+      deletedRooms.delete(roomId);
+      const existing = roomsMetadata[roomId];
       roomsMetadata[roomId] = {
         id: roomId,
         name,
-        owner,
-        createdAt: Date.now(),
+        owner: existing?.owner || owner,
+        workspace,
+        createdAt: existing?.createdAt || Date.now(),
         updatedAt: Date.now(),
-        permissions: {
+        permissions: existing?.permissions || {
           [owner]: 'owner'
         }
       };
@@ -375,14 +761,79 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (pathname.startsWith('/api/rooms/') && !pathname.endsWith('/backup') && req.method === 'DELETE') {
+    const rawSegment = pathname.slice('/api/rooms/'.length).replace(/\/+$/, '');
+    let roomId;
+    try {
+      roomId = decodeURIComponent(rawSegment);
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid room id' });
+    }
+
+    const paths = resolveBackupPaths(roomId);
+    if (!paths) {
+      return sendJson(res, 400, { error: 'Invalid room id' });
+    }
+
+    deletedRooms.add(roomId);
+
+    if (roomsMetadata[roomId]) {
+      delete roomsMetadata[roomId];
+      saveRoomsMetadata();
+    }
+
+    let closedClients = 0;
+    if (docs && docs.has(roomId)) {
+      const activeDoc = docs.get(roomId);
+      if (activeDoc) {
+        activeDoc._deleted = true;
+        if (typeof activeDoc._cancelPersistence === 'function') {
+          activeDoc._cancelPersistence();
+        }
+        docs.delete(roomId);
+        if (activeDoc.conns) {
+          for (const [conn] of Array.from(activeDoc.conns.entries())) {
+            activeDoc.conns.delete(conn);
+            closedClients++;
+            try {
+              conn.close(4410, 'Room deleted');
+            } catch {}
+          }
+        }
+        try {
+          activeDoc.destroy();
+        } catch {}
+      }
+    }
+
+    try { if (fs.existsSync(paths.snapshotPath)) fs.unlinkSync(paths.snapshotPath); } catch {}
+    try { if (fs.existsSync(paths.journalPath)) fs.unlinkSync(paths.journalPath); } catch {}
+    try { if (fs.existsSync(paths.tmpSnapPath)) fs.unlinkSync(paths.tmpSnapPath); } catch {}
+
+    return sendJson(res, 200, { success: true, deleted: roomId, closedClients });
+  }
+
   // 3. Server-side snapshot backup & restore API
   if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/backup')) {
     const parts = pathname.split('/');
-    const roomId = parts[3];
-    const safeName = roomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const snapshotPath = path.join(BACKUPS_DIR, `${safeName}_snapshot.bin`);
+    let roomId = '';
+    if (parts.length === 5 && parts[1] === 'api' && parts[2] === 'rooms' && parts[4] === 'backup') {
+      try {
+        roomId = decodeURIComponent(parts[3]);
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid room id' });
+      }
+    }
+    const paths = resolveBackupPaths(roomId);
+    if (!paths) {
+      return sendJson(res, 400, { error: 'Invalid room id for backup' });
+    }
+    const { snapshotPath } = paths;
 
     if (req.method === 'GET') {
+      if (deletedRooms.has(roomId) && !roomsMetadata[roomId]) {
+        return sendJson(res, 404, { error: 'Room has been deleted' });
+      }
       if (!fs.existsSync(snapshotPath)) {
         // Generate on demand if doc in memory
         const ydoc = getYDoc(roomId);
@@ -392,7 +843,7 @@ const server = http.createServer(async (req, res) => {
       const data = fs.readFileSync(snapshotPath);
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${safeName}_backup.bin"`,
+        'Content-Disposition': `attachment; filename="${roomId}_backup.bin"`,
         'Content-Length': data.length
       });
       return res.end(data);
@@ -401,6 +852,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST') {
       // Restore from uploaded snapshot
       try {
+        if (deletedRooms.has(roomId) && !roomsMetadata[roomId]) {
+          return sendJson(res, 404, { error: 'Room has been deleted' });
+        }
         const body = await readRequestBody(req);
         if (body.snapshotBase64) {
           const update = Buffer.from(body.snapshotBase64, 'base64');
@@ -416,70 +870,60 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 4. Real Workflow Execution Backend Integrations
+  // 4. Real Workflow Execution Backend Integrations (SSRF-hardened with IP pinning)
   if (pathname === '/api/integrations/execute-http' && req.method === 'POST') {
     try {
       const body = await readRequestBody(req);
       const { url: targetUrl, method = 'GET', headers = {}, payload = null, timeoutMs = 8000 } = body;
 
-      if (!targetUrl || !targetUrl.startsWith('http')) {
-        return sendJson(res, 400, { error: 'Invalid or missing target HTTP URL' });
-      }
-
-      // Execute real external HTTP request with timeout
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-      const fetchOptions = {
-        method,
-        headers: { 'User-Agent': 'CollabCanvas-Engine/2.0', ...headers },
-        signal: controller.signal
-      };
-
-      if (['POST', 'PUT', 'PATCH'].includes(method.toUpperCase()) && payload) {
-        fetchOptions.headers['Content-Type'] = 'application/json';
-        fetchOptions.body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      if (!targetUrl || typeof targetUrl !== 'string') {
+        return sendJson(res, 400, { success: false, error: 'Invalid or missing target HTTP URL' });
       }
 
       const startTime = Date.now();
       try {
-        const response = await fetch(targetUrl, fetchOptions);
-        clearTimeout(timeoutId);
+        const result = await safePinnedHttpRequest({
+          targetUrl,
+          method,
+          headers,
+          body: payload,
+          timeoutMs
+        });
         const durationMs = Date.now() - startTime;
         let data;
-        const textResp = await response.text();
         try {
-          data = JSON.parse(textResp);
+          data = JSON.parse(result.text);
         } catch {
-          data = textResp;
+          data = result.text;
         }
 
         return sendJson(res, 200, {
-          success: response.ok,
-          status: response.status,
-          statusText: response.statusText,
+          success: result.ok,
+          status: result.status,
+          statusText: result.statusText,
           durationMs,
           data
         });
       } catch (fetchErr) {
-        clearTimeout(timeoutId);
-        return sendJson(res, 502, {
+        const statusCode = fetchErr?.statusCode || 502;
+        return sendJson(res, statusCode, {
           success: false,
+          blocked: Boolean(fetchErr?.blocked),
           error: fetchErr.name === 'AbortError' ? 'Request timed out' : fetchErr.message
         });
       }
     } catch (e) {
-      return sendJson(res, 500, { error: e.message });
+      return sendJson(res, 500, { success: false, error: e.message });
     }
   }
 
-  // 5. Notifications Webhook Integration (Slack, Discord, Custom)
+  // 5. Notifications Webhook Integration (Slack, Discord, Custom — SSRF-hardened)
   if (pathname === '/api/integrations/notify' && req.method === 'POST') {
     try {
       const body = await readRequestBody(req);
       const { channel, webhookUrl, message, title } = body;
 
-      if (!webhookUrl) {
+      if (!webhookUrl || typeof webhookUrl !== 'string') {
         return sendJson(res, 400, {
           success: false,
           error: 'No webhook URL configured. Please set the integration webhook in Settings.'
@@ -495,17 +939,28 @@ const server = http.createServer(async (req, res) => {
         payload = { title, message, timestamp: Date.now() };
       }
 
-      const resp = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      try {
+        const resp = await safePinnedHttpRequest({
+          targetUrl: webhookUrl,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          timeoutMs: 8000
+        });
 
-      return sendJson(res, 200, {
-        success: resp.ok,
-        status: resp.status,
-        message: resp.ok ? 'Notification delivered' : 'Upstream returned failure'
-      });
+        return sendJson(res, 200, {
+          success: resp.ok,
+          status: resp.status,
+          message: resp.ok ? 'Notification delivered' : 'Upstream returned failure'
+        });
+      } catch (fetchErr) {
+        const statusCode = fetchErr?.statusCode || 502;
+        return sendJson(res, statusCode, {
+          success: false,
+          blocked: Boolean(fetchErr?.blocked),
+          error: fetchErr.message
+        });
+      }
     } catch (e) {
       return sendJson(res, 500, { success: false, error: e.message });
     }
@@ -689,9 +1144,16 @@ const wss = new WebSocket.Server({
 });
 
 wss.on('connection', (ws, req) => {
-  const parsedUrl = url.parse(req.url, true);
-  const query = parsedUrl.query;
-  const role = query.role || 'editor'; // 'owner' | 'editor' | 'viewer'
+  const parsedUrl = new URL(req.url || '/', 'http://localhost');
+  const docName = decodeURIComponent(parsedUrl.pathname.replace(/^\/+/, ''));
+  const role = parsedUrl.searchParams.get('role') || 'editor'; // 'owner' | 'editor' | 'viewer'
+
+  if (deletedRooms.has(docName)) {
+    try {
+      ws.close(4410, 'Room deleted');
+    } catch {}
+    return;
+  }
 
   // Enforce read-only RBAC at WebSocket protocol level for viewers
   if (role === 'viewer') {
