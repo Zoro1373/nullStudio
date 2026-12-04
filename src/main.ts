@@ -1,6 +1,8 @@
 import { CRDTStore } from './store/crdt';
 import { CanvasEngine } from './canvas/controller';
 import { CollaborativeToolbar } from './components/toolbar';
+import { PropertyInspector } from './components/propertyInspector';
+import { StudioRail } from './components/studioRail';
 import { TelemetryHUD } from './components/telemetry';
 import { SyncDebuggerDrawer } from './components/syncDebugger';
 import { WorkflowEngine } from './workflow/engine';
@@ -36,6 +38,8 @@ class CollaborativeCanvasApp {
   private presentationMode!: PresentationMode;
   private aiAssistant!: AIAssistant;
   private aiDrawer!: AiDrawer;
+  private studioRail: StudioRail | null = null;
+  private propertyInspector: PropertyInspector | null = null;
 
   private isDualMode = false;
   private activeClient: 'primary' | 'secondary' = 'primary';
@@ -88,6 +92,9 @@ class CollaborativeCanvasApp {
     }
 
     app.engine.setPeers(merged);
+    if (target === 'primary') {
+      app.toolbar.setPeers(merged);
+    }
   }
 
   private setupPwaInstall(): void {
@@ -160,9 +167,11 @@ class CollaborativeCanvasApp {
         store.createElement('connector', 0, 0, '', '#60a5fa', 0, 0, fromId, toId);
         engine.setTool('select');
         this.primaryApp?.toolbar.setTool('select');
+        this.studioRail?.setTool('select');
       },
       onSelectionChange: (selectedIds) => {
         this.primaryApp?.toolbar.updateSelectionState(selectedIds.length > 0, selectedIds.length);
+        this.propertyInspector?.updateSelection(selectedIds);
         this.collabUi?.setActiveElement(selectedIds[0] || null);
       }
     });
@@ -186,80 +195,102 @@ class CollaborativeCanvasApp {
       onShowToast: (msg, type) => this.showToast(msg, type)
     });
 
+    const deleteSelected = () => {
+      const selIds = engine.getSelectedIds();
+      if (selIds.length > 0) {
+        store.deleteElements(selIds);
+        engine.setSelectedIds([]);
+      }
+    };
+
+    const duplicateSelected = () => {
+      const selIds = engine.getSelectedIds();
+      if (selIds.length > 0) {
+        const newIds = store.duplicateElements(selIds);
+        engine.setSelectedIds(newIds);
+        this.showToast(`Duplicated ${newIds.length} element(s)`, 'success');
+      }
+    };
+
+    const groupSelected = () => {
+      const selIds = engine.getSelectedIds();
+      if (selIds.length > 1) {
+        const gid = store.groupElements(selIds);
+        this.showToast(`Grouped ${selIds.length} items (ID: ${gid.slice(0, 8)})`, 'success');
+      }
+    };
+
+    const ungroupSelected = () => {
+      const selId = engine.getSelectedId();
+      if (selId) {
+        const el = store.getAllElements().get(selId);
+        if (el?.groupId) {
+          store.ungroupElements(el.groupId);
+          this.showToast('Elements ungrouped', 'info');
+        }
+      }
+    };
+
+    const alignSelected = (alignment: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom') => {
+      const selIds = engine.getSelectedIds();
+      if (selIds.length > 1) {
+        store.alignElements(selIds, alignment);
+        this.showToast(`Aligned ${alignment}`, 'info');
+      }
+    };
+
+    const distributeSelected = (dir: 'horizontal' | 'vertical') => {
+      const selIds = engine.getSelectedIds();
+      if (selIds.length > 2) {
+        store.distributeElements(selIds, dir);
+        this.showToast(`Distributed ${dir}`, 'info');
+      }
+    };
+
+    const bringToFront = () => {
+      const selId = engine.getSelectedId();
+      if (selId) store.bringToFront(selId);
+    };
+
+    const sendToBack = () => {
+      const selId = engine.getSelectedId();
+      if (selId) store.sendToBack(selId);
+    };
+
+    const toggleLock = () => {
+      const selIds = engine.getSelectedIds();
+      if (selIds.length === 0) return;
+      const elements = store.getAllElements();
+      const firstEl = elements.get(selIds[0]);
+      const nextLocked = !firstEl?.locked;
+      store.transact(() => {
+        selIds.forEach((id) => store.updateElement(id, { locked: nextLocked }));
+      });
+      this.showToast(nextLocked ? `Locked ${selIds.length} element(s)` : `Unlocked ${selIds.length} element(s)`, 'info');
+    };
+
     const toolbar = new CollaborativeToolbar(toolbarContainer, {
-      onToolSelect: (tool) => engine.setTool(tool),
+      onToolSelect: (tool) => {
+        engine.setTool(tool);
+        this.studioRail?.setTool(tool);
+      },
       onAddElement: (type, color) => this.handleAddElement(store, engine, type, color),
       onColorChange: (color) => {
         const selIds = engine.getSelectedIds();
         selIds.forEach((id) => store.updateElementColor(id, color));
+        this.studioRail?.setColor(color);
       },
       onUndo: () => store.undo(),
       onRedo: () => store.redo(),
-      onDeleteSelected: () => {
-        const selIds = engine.getSelectedIds();
-        if (selIds.length > 0) {
-          store.deleteElements(selIds);
-          engine.setSelectedIds([]);
-        }
-      },
-      onDuplicateSelected: () => {
-        const selIds = engine.getSelectedIds();
-        if (selIds.length > 0) {
-          const newIds = store.duplicateElements(selIds);
-          engine.setSelectedIds(newIds);
-          this.showToast(`Duplicated ${newIds.length} element(s)`, 'success');
-        }
-      },
-      onGroupSelected: () => {
-        const selIds = engine.getSelectedIds();
-        if (selIds.length > 1) {
-          const gid = store.groupElements(selIds);
-          this.showToast(`Grouped ${selIds.length} items (ID: ${gid.slice(0, 8)})`, 'success');
-        }
-      },
-      onUngroupSelected: () => {
-        const selId = engine.getSelectedId();
-        if (selId) {
-          const el = store.getAllElements().get(selId);
-          if (el?.groupId) {
-            store.ungroupElements(el.groupId);
-            this.showToast('Elements ungrouped', 'info');
-          }
-        }
-      },
-      onAlign: (alignment) => {
-        const selIds = engine.getSelectedIds();
-        if (selIds.length > 1) {
-          store.alignElements(selIds, alignment);
-          this.showToast(`Aligned ${alignment}`, 'info');
-        }
-      },
-      onDistribute: (dir) => {
-        const selIds = engine.getSelectedIds();
-        if (selIds.length > 2) {
-          store.distributeElements(selIds, dir);
-          this.showToast(`Distributed ${dir}`, 'info');
-        }
-      },
-      onBringToFront: () => {
-        const selId = engine.getSelectedId();
-        if (selId) store.bringToFront(selId);
-      },
-      onSendToBack: () => {
-        const selId = engine.getSelectedId();
-        if (selId) store.sendToBack(selId);
-      },
-      onLockToggle: () => {
-        const selIds = engine.getSelectedIds();
-        if (selIds.length === 0) return;
-        const elements = store.getAllElements();
-        const firstEl = elements.get(selIds[0]);
-        const nextLocked = !firstEl?.locked;
-        store.transact(() => {
-          selIds.forEach((id) => store.updateElement(id, { locked: nextLocked }));
-        });
-        this.showToast(nextLocked ? `Locked ${selIds.length} element(s)` : `Unlocked ${selIds.length} element(s)`, 'info');
-      },
+      onDeleteSelected: deleteSelected,
+      onDuplicateSelected: duplicateSelected,
+      onGroupSelected: groupSelected,
+      onUngroupSelected: ungroupSelected,
+      onAlign: alignSelected,
+      onDistribute: distributeSelected,
+      onBringToFront: bringToFront,
+      onSendToBack: sendToBack,
+      onLockToggle: toggleLock,
       onToggleSnapGrid: () => {
         const on = engine.toggleSnapToGrid();
         this.showToast(on ? 'Snap to Grid: ON (20px)' : 'Snap to Grid: OFF', 'info');
@@ -286,6 +317,18 @@ class CollaborativeCanvasApp {
       onResetView: () => engine.setCamera(0, 0, 1.0),
       onToggleDebugger: () => this.syncDrawer.toggle(),
       onFitContent: () => engine.fitToContent(),
+      onZoomIn: () => {
+        const cam = engine.getCamera();
+        engine.setCamera(cam.x, cam.y, Math.min(4.0, cam.zoom * 1.2));
+      },
+      onZoomOut: () => {
+        const cam = engine.getCamera();
+        engine.setCamera(cam.x, cam.y, Math.max(0.15, cam.zoom / 1.2));
+      },
+      onZoomReset: () => {
+        const cam = engine.getCamera();
+        engine.setCamera(cam.x, cam.y, 1.0);
+      },
       onToggleMinimap: () => {
         const on = engine.toggleMinimap();
         this.showToast(on ? 'Minimap Enabled' : 'Minimap Hidden', 'info');
@@ -441,6 +484,39 @@ class CollaborativeCanvasApp {
       activeEditingId: null
     };
 
+    this.propertyInspector = new PropertyInspector(store, {
+      onDuplicateSelected: duplicateSelected,
+      onGroupSelected: groupSelected,
+      onUngroupSelected: ungroupSelected,
+      onAlign: alignSelected,
+      onDistribute: distributeSelected,
+      onBringToFront: bringToFront,
+      onSendToBack: sendToBack,
+      onLockToggle: toggleLock,
+      onToggleComments: () => this.collabUi.togglePanel('comments'),
+      onToggleTasks: () => this.collabUi.togglePanel('tasks'),
+      onDeleteSelected: deleteSelected
+    });
+
+    const railContainer = document.getElementById('studioRailContainer');
+    if (railContainer) {
+      this.studioRail = new StudioRail(railContainer, {
+        onToolSelect: (tool) => {
+          engine.setTool(tool);
+          toolbar.setTool(tool);
+        },
+        onAddElement: (type, color) => this.handleAddElement(store, engine, type, color),
+        onColorChange: (color) => {
+          toolbar.setColor(color);
+          const selIds = engine.getSelectedIds();
+          selIds.forEach((id) => store.updateElementColor(id, color));
+        }
+      });
+    }
+
+    toolbar.setLocalUser(userNameParam, '#3b82f6');
+    toolbar.setZoom(engine.getCamera().zoom);
+
     engine.init(mainContainer);
     engine.setLocalUser(userNameParam, '#3b82f6');
 
@@ -452,6 +528,7 @@ class CollaborativeCanvasApp {
     // Bind Yjs changes to Engine incrementally (O(changed) per frame instead of full rebuild)
     store.onElementsChange((elements, changedIds, removedIds) => {
       engine.patchElements(elements, changedIds, removedIds);
+      this.propertyInspector?.refreshFromStore();
       if (this.primaryApp.activeEditingId && !elements.has(this.primaryApp.activeEditingId)) {
         this.closeTextEditor(this.primaryApp);
       }
@@ -459,6 +536,7 @@ class CollaborativeCanvasApp {
 
     store.onStatusChange((status) => {
       hud.setConnectionStatus(status);
+      toolbar.setSyncStatus(status);
     });
 
     store.onAwarenessChange((peers) => {
@@ -486,6 +564,7 @@ class CollaborativeCanvasApp {
 
     engine.onCameraChange(() => {
       this.updateEditorPosition(this.primaryApp);
+      toolbar.setZoom(engine.getCamera().zoom);
     });
 
     // Seed starter content if board is completely empty
@@ -583,6 +662,7 @@ class CollaborativeCanvasApp {
     engine.setSelectedId(id);
     engine.setTool('select');
     this.primaryApp.toolbar.setTool('select');
+    this.studioRail?.setTool('select');
   }
 
   private openTextEditor(app: AppInstance, id: string): void {
@@ -1063,7 +1143,10 @@ class CollaborativeCanvasApp {
         e.preventDefault();
         app.engine.setSelectedId(null);
         app.engine.setTool('select');
-        if (!isBob) this.primaryApp.toolbar.setTool('select');
+        if (!isBob) {
+          this.primaryApp.toolbar.setTool('select');
+          this.studioRail?.setTool('select');
+        }
         return;
       }
 
@@ -1079,33 +1162,57 @@ class CollaborativeCanvasApp {
       if (!e.ctrlKey && !e.altKey && !e.metaKey) {
         if (key === 'v') {
           app.engine.setTool('select');
-          if (!isBob) this.primaryApp.toolbar.setTool('select');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('select');
+            this.studioRail?.setTool('select');
+          }
         } else if (key === 'n') {
           app.engine.setTool('sticky');
-          if (!isBob) this.primaryApp.toolbar.setTool('sticky');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('sticky');
+            this.studioRail?.setTool('sticky');
+          }
           this.handleAddElement(app.store, app.engine, 'sticky', isBob ? '#fbcfe8' : '#fef08a');
         } else if (key === 'r') {
           app.engine.setTool('rectangle');
-          if (!isBob) this.primaryApp.toolbar.setTool('rectangle');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('rectangle');
+            this.studioRail?.setTool('rectangle');
+          }
           this.handleAddElement(app.store, app.engine, 'rectangle', isBob ? '#f472b6' : '#bbf7d0');
         } else if (key === 'c') {
           app.engine.setTool('circle');
-          if (!isBob) this.primaryApp.toolbar.setTool('circle');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('circle');
+            this.studioRail?.setTool('circle');
+          }
           this.handleAddElement(app.store, app.engine, 'circle', isBob ? '#ec4899' : '#fbcfe8');
         } else if (key === 't') {
           app.engine.setTool('text');
-          if (!isBob) this.primaryApp.toolbar.setTool('text');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('text');
+            this.studioRail?.setTool('text');
+          }
           this.handleAddElement(app.store, app.engine, 'text', '#ffffff');
         } else if (key === 'l') {
           app.engine.setTool('connector');
-          if (!isBob) this.primaryApp.toolbar.setTool('connector');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('connector');
+            this.studioRail?.setTool('connector');
+          }
         } else if (key === 'f') {
           app.engine.setTool('frame');
-          if (!isBob) this.primaryApp.toolbar.setTool('frame');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('frame');
+            this.studioRail?.setTool('frame');
+          }
           this.handleAddElement(app.store, app.engine, 'frame', '#334155');
         } else if (key === 'h') {
           app.engine.setTool('pan');
-          if (!isBob) this.primaryApp.toolbar.setTool('pan');
+          if (!isBob) {
+            this.primaryApp.toolbar.setTool('pan');
+            this.studioRail?.setTool('pan');
+          }
         }
       }
     });

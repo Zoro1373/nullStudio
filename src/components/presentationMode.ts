@@ -1,6 +1,7 @@
 import type { CanvasEngine } from '../canvas/controller';
 import type { CRDTStore } from '../store/crdt';
 import type { CanvasElement } from '../types/canvas';
+import { showAlert } from './studioModal';
 
 export class PresentationMode {
   private engine: CanvasEngine;
@@ -20,7 +21,7 @@ export class PresentationMode {
     return this.isPresenting;
   }
 
-  public startPresentation(): void {
+  public async startPresentation(): Promise<void> {
     // Collect frames or top-level shapes as slides
     const all = Array.from(this.store.getAllElements().values()).filter(
       (e) => !e.deleted && e.type !== 'connector'
@@ -31,7 +32,12 @@ export class PresentationMode {
     this.slides = frames.length > 0 ? frames : all.sort((a, b) => a.x - b.x);
 
     if (this.slides.length === 0) {
-      alert('No canvas elements or frames found to present! Create some sticky notes or frames first.');
+      await showAlert({
+        title: 'Nothing to Present',
+        message: 'No canvas elements or frames found to present! Create some sticky notes or frames first.',
+        confirmLabel: 'OK',
+        tone: 'info'
+      });
       return;
     }
 
@@ -113,7 +119,11 @@ export class PresentationMode {
     document.getElementById('presBtnExit')?.addEventListener('click', () => this.exitPresentation());
     document.getElementById('presBtnNotes')?.addEventListener('click', () => {
       const cur = this.slides[this.currentSlideIndex];
-      alert(`Speaker Notes for Slide ${this.currentSlideIndex + 1}:\n\n${cur?.text || '(no notes)'}`);
+      void showAlert({
+        title: `Speaker Notes — Slide ${this.currentSlideIndex + 1}`,
+        message: cur?.text || '(no notes)',
+        confirmLabel: 'Close'
+      });
     });
   }
 

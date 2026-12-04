@@ -1467,7 +1467,47 @@ export class CanvasEngine implements CanvasController {
       maxY = -Infinity;
     for (const id of this.selectedIds) {
       const el = this.elements.get(id);
-      if (el && !el.deleted) {
+      if (!el || el.deleted) continue;
+      if (el.type === 'connector') {
+        const anchors = this.getConnectorAnchors(el);
+        if (anchors) {
+          const s = this.worldToScreen(anchors.fromX, anchors.fromY);
+          const e = this.worldToScreen(anchors.toX, anchors.toY);
+          const midX = (s.x + e.x) * 0.5;
+          const type = el.connectorType || 'straight';
+
+          this.ctx.save();
+          this.ctx.strokeStyle = '#FF4D00';
+          this.ctx.lineWidth = Math.max(4, 3.5 * this.camera.zoom);
+          this.ctx.globalAlpha = 0.72;
+          this.ctx.beginPath();
+          this.ctx.moveTo(s.x, s.y);
+          if (type === 'elbow') {
+            this.ctx.lineTo(midX, s.y);
+            this.ctx.lineTo(midX, e.y);
+            this.ctx.lineTo(e.x, e.y);
+          } else if (type === 'curved') {
+            const dx = Math.max(40 * this.camera.zoom, Math.abs(e.x - s.x) * 0.5);
+            const dir = e.x >= s.x ? 1 : -1;
+            this.ctx.bezierCurveTo(s.x + dx * dir, s.y, e.x - dx * dir, e.y, e.x, e.y);
+          } else {
+            this.ctx.lineTo(e.x, e.y);
+          }
+          this.ctx.stroke();
+
+          this.ctx.globalAlpha = 1;
+          this.ctx.fillStyle = '#FFFFFF';
+          this.ctx.strokeStyle = '#FF4D00';
+          this.ctx.lineWidth = 2;
+          for (const pt of [s, e]) {
+            this.ctx.beginPath();
+            this.ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
+            this.ctx.fill();
+            this.ctx.stroke();
+          }
+          this.ctx.restore();
+        }
+      } else {
         minX = Math.min(minX, el.x);
         minY = Math.min(minY, el.y);
         maxX = Math.max(maxX, el.x + el.width);
@@ -1927,7 +1967,7 @@ export class CanvasEngine implements CanvasController {
         this.dragElementStartPositions.clear();
         this.selectedIds.forEach((id) => {
           const sel = this.elements.get(id);
-          if (sel && !sel.locked) {
+          if (sel && !sel.locked && sel.type !== 'connector') {
             this.dragElementStartPositions.set(id, { x: sel.x, y: sel.y });
           }
         });
@@ -2302,23 +2342,120 @@ export class CanvasEngine implements CanvasController {
     reader.readAsDataURL(file);
   }
 
+  private getConnectorAnchors(conn: CanvasElement): { fromX: number; fromY: number; toX: number; toY: number } | null {
+    if (!conn.fromId || !conn.toId) return null;
+    const fromEl = this.elements.get(conn.fromId);
+    const toEl = this.elements.get(conn.toId);
+    if (!fromEl || !toEl || fromEl.deleted || toEl.deleted || fromEl.hidden || toEl.hidden) return null;
+
+    const fromCx = fromEl.x + fromEl.width / 2;
+    const fromCy = fromEl.y + fromEl.height / 2;
+    const toCx = toEl.x + toEl.width / 2;
+    const toCy = toEl.y + toEl.height / 2;
+
+    let fromX = fromEl.x + fromEl.width;
+    let fromY = fromCy;
+    let toX = toEl.x;
+    let toY = toCy;
+
+    if (Math.abs(toCx - fromCx) < Math.abs(toCy - fromCy) * 0.65) {
+      if (toCy >= fromCy) {
+        fromX = fromCx;
+        fromY = fromEl.y + fromEl.height;
+        toX = toCx;
+        toY = toEl.y;
+      } else {
+        fromX = fromCx;
+        fromY = fromEl.y;
+        toX = toCx;
+        toY = toEl.y + toEl.height;
+      }
+    } else if (toCx < fromCx) {
+      fromX = fromEl.x;
+      fromY = fromCy;
+      toX = toEl.x + toEl.width;
+      toY = toCy;
+    }
+
+    return { fromX, fromY, toX, toY };
+  }
+
+  private distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
   private hitTest(wx: number, wy: number): CanvasElement | null {
     const candidates = this.spatialGrid.queryPoint(wx, wy);
-    if (candidates.length === 0) return null;
-
-    candidates.sort((a, b) => b.zIndex - a.zIndex);
-    for (const el of candidates) {
-      if (el.deleted || el.hidden) continue;
-      if (el.type === 'circle') {
-        const radius = el.width / 2;
-        const cx = el.x + radius;
-        const cy = el.y + radius;
-        const dist = Math.hypot(wx - cx, wy - cy);
-        if (dist <= radius) return el;
-      } else {
-        return el;
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.zIndex - a.zIndex);
+      for (const el of candidates) {
+        if (el.deleted || el.hidden) continue;
+        if (el.type === 'circle') {
+          const radius = el.width / 2;
+          const cx = el.x + radius;
+          const cy = el.y + radius;
+          const dist = Math.hypot(wx - cx, wy - cy);
+          if (dist <= radius) return el;
+        } else {
+          return el;
+        }
       }
     }
+
+    // Fallback hit-test against active connectors within world tolerance
+    const hitTolerance = 10 / this.camera.zoom;
+    for (let i = this.cachedConnectors.length - 1; i >= 0; i--) {
+      const conn = this.cachedConnectors[i];
+      if (conn.deleted || conn.hidden) continue;
+      const anchors = this.getConnectorAnchors(conn);
+      if (!anchors) continue;
+
+      const { fromX, fromY, toX, toY } = anchors;
+      const minX = Math.min(fromX, toX) - 60 - hitTolerance;
+      const maxX = Math.max(fromX, toX) + 60 + hitTolerance;
+      const minY = Math.min(fromY, toY) - 60 - hitTolerance;
+      const maxY = Math.max(fromY, toY) + 60 + hitTolerance;
+      if (wx < minX || wx > maxX || wy < minY || wy > maxY) continue;
+
+      const type = conn.connectorType || 'straight';
+      if (type === 'elbow') {
+        const midX = (fromX + toX) * 0.5;
+        if (
+          this.distToSegment(wx, wy, fromX, fromY, midX, fromY) <= hitTolerance ||
+          this.distToSegment(wx, wy, midX, fromY, midX, toY) <= hitTolerance ||
+          this.distToSegment(wx, wy, midX, toY, toX, toY) <= hitTolerance
+        ) {
+          return conn;
+        }
+      } else if (type === 'curved') {
+        const dx = Math.max(40, Math.abs(toX - fromX) * 0.5);
+        const dir = toX >= fromX ? 1 : -1;
+        const cp1x = fromX + dx * dir;
+        const cp2x = toX - dx * dir;
+        let prevX = fromX;
+        let prevY = fromY;
+        const segs = 12;
+        for (let s = 1; s <= segs; s++) {
+          const t = s / segs;
+          const mt = 1 - t;
+          const bx = mt * mt * mt * fromX + 3 * mt * mt * t * cp1x + 3 * mt * t * t * cp2x + t * t * t * toX;
+          const by = mt * mt * mt * fromY + 3 * mt * mt * t * fromY + 3 * mt * t * t * toY + t * t * t * toY;
+          if (this.distToSegment(wx, wy, prevX, prevY, bx, by) <= hitTolerance) {
+            return conn;
+          }
+          prevX = bx;
+          prevY = by;
+        }
+      } else if (this.distToSegment(wx, wy, fromX, fromY, toX, toY) <= hitTolerance) {
+        return conn;
+      }
+    }
+
     return null;
   }
 

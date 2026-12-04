@@ -431,7 +431,7 @@ export class GpuStage {
     const g = new Graphics();
     const w = el.width;
     const h = el.height;
-    const strokeWidth = el.borderWidth || 1;
+    const strokeWidth = el.borderWidth || (el.borderColor || el.borderStyle === 'dashed' ? 2 : 1);
     const strokeColor = el.borderColor || 'rgba(0,0,0,0.22)';
     const isDashed = el.borderStyle === 'dashed';
     const hasBorder = el.borderStyle !== 'none';
@@ -546,7 +546,7 @@ export class GpuStage {
     el: CanvasElement
   ): Text | null {
     if (!rawText || maxWidth <= 10 || maxHeight <= 10) return null;
-    const fontSize = Math.max(8, Math.min(28, el.fontSize || 14));
+    const fontSize = Math.max(8, Math.min(96, el.fontSize || 14));
     const fontFamily = el.fontFamily || 'system-ui, -apple-system, sans-serif';
     const align = el.textAlign || 'left';
     const lineHeight = fontSize * 1.35;
