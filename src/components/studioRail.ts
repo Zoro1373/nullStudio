@@ -239,7 +239,6 @@ export class StudioRail {
 
   private render(): void {
     const templatesHtml = Object.entries(TEMPLATES_GALLERY)
-      .slice(0, 8)
       .map(([key, tpl]) => {
         const previewColors = Array.from(
           new Set(tpl.nodes.map((n) => n.color).filter((c) => c && c !== '#1e293b'))

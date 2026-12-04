@@ -67,7 +67,21 @@ export class AIAssistant {
       });
       if (resp.ok) {
         const data = await resp.json();
-        if (data.summary) return data.summary;
+        if (data.summary) {
+          const s = data.summary;
+          return {
+            executiveSummary: s.executiveSummary || 'Workspace summary generated.',
+            keyDecisions: Array.isArray(s.keyDecisions) ? s.keyDecisions : [],
+            discussionPoints: Array.isArray(s.discussionPoints) ? s.discussionPoints : [],
+            actionItems: Array.isArray(s.actionItems) ? s.actionItems : [],
+            risksAndBlockers: Array.isArray(s.risksAndBlockers)
+              ? s.risksAndBlockers
+              : Array.isArray(s.identifiedRisks)
+                ? s.identifiedRisks
+                : [],
+            recommendedNextSteps: Array.isArray(s.recommendedNextSteps) ? s.recommendedNextSteps : []
+          };
+        }
       }
     } catch {
       // Fallback to local intelligent analysis
@@ -165,6 +179,61 @@ export class AIAssistant {
    * 3. Smart Clustering
    * Analyzes sticky notes, groups them by semantic category, and relocates them into color-coded clusters.
    */
+  public async clusterStickyNotesAsync(): Promise<SemanticCluster[]> {
+    const elements = Array.from(this.store.getAllElements().values()).filter(
+      (e) => !e.deleted && (e.type === 'sticky' || e.type === 'text')
+    );
+
+    if (elements.length < 2) return [];
+
+    try {
+      const resp = await fetch(`${this.backendUrl}/api/ai/cluster`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ elements })
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.success && Array.isArray(data.clusters)) {
+          const clusters: SemanticCluster[] = data.clusters.map((c: any) => ({
+            name: String(c.name || 'Cluster'),
+            color: String(c.color || '#bfdbfe'),
+            elementIds: Array.isArray(c.ids) ? c.ids.map(String) : []
+          }));
+          if (clusters.some((c) => c.elementIds.length > 0)) {
+            this.applyClustersToStore(clusters);
+            return clusters;
+          }
+        }
+      }
+    } catch {
+      // Fallback to local keyword clustering
+    }
+
+    return this.clusterStickyNotes();
+  }
+
+  private applyClustersToStore(clusters: SemanticCluster[]): void {
+    let startX = -450;
+    this.store.transact(() => {
+      clusters.forEach((cluster) => {
+        if (cluster.elementIds.length > 0) {
+          let curY = -100;
+          this.store.createElement('rectangle', startX, curY - 60, cluster.name, cluster.color, 240, 45);
+
+          cluster.elementIds.forEach((id) => {
+            const el = this.store.getAllElements().get(id);
+            if (el) {
+              this.store.updateElement(id, { x: startX, y: curY, color: cluster.color });
+              curY += el.height + 20;
+            }
+          });
+          startX += 280;
+        }
+      });
+    });
+  }
+
   public clusterStickyNotes(): SemanticCluster[] {
     const elements = Array.from(this.store.getAllElements().values()).filter(
       (e) => !e.deleted && (e.type === 'sticky' || e.type === 'text')

@@ -459,7 +459,7 @@ export function PrimaryMenubarRow() {
             id="btnToggleAiAssistant"
             icon={<CirclePlus size={16} strokeWidth={1.75} className="shrink-0" />}
             label="Synthesize"
-            tooltip="Canvas Synthesis: Summarize, Mindmap, Cluster, Deduplicate"
+            tooltip="Canvas Synthesis: Rule-based summarize, mind map, cluster, duplicate scan"
             onClick={() => cb?.onToggleAi?.()}
           />
           <ToolbarButton
@@ -733,7 +733,7 @@ export function WorkflowMenubarRow() {
             id="btnOpenAiModal"
             icon={<CirclePlus size={16} strokeWidth={1.75} className="shrink-0" />}
             label="Builder"
-            tooltip="Workflow generator"
+            tooltip="Rule-based workflow builder"
             onClick={() => wf?.onOpenBuilder()}
           />
           <ToolbarButton

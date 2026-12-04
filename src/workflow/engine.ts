@@ -65,6 +65,16 @@ export class WorkflowEngine {
     this.persistDlq();
   }
 
+  public dismissDeadLetter(dlqId: string): boolean {
+    const before = this.deadLetters.length;
+    this.deadLetters = this.deadLetters.filter((d) => d.id !== dlqId);
+    if (this.deadLetters.length !== before) {
+      this.persistDlq();
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Genuine Dead-Letter Replay
    * Re-executes the failed action step again against the backend integration!

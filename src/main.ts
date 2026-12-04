@@ -68,6 +68,7 @@ class CollaborativeCanvasApp {
   private reelCleanupTimerId: number | null = null;
   private globalShortcutsBound = false;
   private connectorListenerBound = false;
+  private restoreListenerBound = false;
 
   // Merged peer presence maps (WebSocket + Dual Mode + 1,000-worker simulation)
   private primaryWsPeers = new Map<number, UserPresence>();
@@ -227,13 +228,14 @@ class CollaborativeCanvasApp {
       try { this.primaryApp.store.destroy(); } catch {}
     }
 
+    try { this.workflowUi?.destroy(); } catch {}
     try { this.studioRail?.destroy(); } catch {}
     this.studioRail = null;
     this.propertyInspector = null;
     try { this.syncDrawer?.destroy(); } catch {}
     try { this.presentationMode?.destroy(); } catch {}
 
-    ['layersPanelDrawer', 'dlqDrawer', 'syncDebuggerDrawer', 'collabDrawer', 'aiDrawer', 'contextualSelectionBar', 'workflowExecutionBar', 'aiWorkflowModal', 'templatesGalleryModal'].forEach((id) => {
+    ['layersPanelDrawer', 'dlqDrawer', 'syncDebuggerDrawer', 'collabDrawer', 'aiAssistantDrawer', 'contextualSelectionBar', 'workflowExecutionBar', 'aiWorkflowModal', 'templatesGalleryModal'].forEach((id) => {
       document.getElementById(id)?.remove();
     });
 
@@ -488,7 +490,12 @@ class CollaborativeCanvasApp {
     this.presentationMode = new PresentationMode(engine, store);
     this.aiAssistant = new AIAssistant(store);
     this.aiDrawer = new AiDrawer(store, this.aiAssistant, {
-      onShowToast: (msg, type) => this.showToast(msg, type)
+      onShowToast: (msg, type) => this.showToast(msg, type),
+      onGenerateWorkflow: async (prompt) => {
+        const tpl = await this.aiAssistant.generateWorkflowFromAI(prompt);
+        this.workflowGenerator.generateFromPrompt(prompt, store, tpl);
+        this.showToast('Generated connected workflow pipeline from heuristic builder!', 'success');
+      }
     });
 
     const deleteSelected = () => {
@@ -781,19 +788,25 @@ class CollaborativeCanvasApp {
           this.workflowGenerator.generate(key, store);
           this.showToast(`Generated ${key} template non-destructively on canvas!`, 'success');
         },
-        onGenerateAiPrompt: (prompt) => {
-          this.workflowGenerator.generateFromPrompt(prompt, store);
-          this.showToast('Generated connected workflow pipeline from prompt!', 'success');
+        onGenerateAiPrompt: async (prompt) => {
+          const tpl = await this.aiAssistant.generateWorkflowFromAI(prompt);
+          this.workflowGenerator.generateFromPrompt(prompt, store, tpl);
+          this.showToast('Generated connected workflow pipeline from heuristic builder!', 'success');
         }
       },
       this.aiAssistant
     );
 
-    window.addEventListener('restore-snapshot', (e: Event) => {
-      const { id } = (e as CustomEvent).detail;
-      const ok = store.restoreSnapshot(id);
-      if (ok) this.showToast('Snapshot Restored (Undoable via Ctrl+Z)', 'success');
-    });
+    if (!this.restoreListenerBound) {
+      this.restoreListenerBound = true;
+      window.addEventListener('restore-snapshot', (e: Event) => {
+        const { id } = (e as CustomEvent).detail;
+        const activeStore = this.primaryApp?.store;
+        if (!activeStore) return;
+        const ok = activeStore.restoreSnapshot(id);
+        if (ok) this.showToast('Snapshot Restored (Undoable via Ctrl+Z)', 'success');
+      });
+    }
 
     const hud = new TelemetryHUD(hudContainer, {
       onToggleConnection: () => store.toggleConnection(),
