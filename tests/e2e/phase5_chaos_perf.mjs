@@ -98,11 +98,40 @@ function msgMethodOr(m) {
   return m;
 }
 
-async function openIsolatedClient(browserCdp, room, user, downloadDir) {
+async function provisionRoomWithShareToken(baseUrl, roomId) {
+  const sessRes = await fetch(`${baseUrl}/api/auth/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: '{}'
+  });
+  assert.ok(sessRes.ok, `Session bootstrap failed: ${sessRes.status}`);
+  const setCookies = sessRes.headers.getSetCookie
+    ? sessRes.headers.getSetCookie()
+    : [sessRes.headers.get('set-cookie')];
+  const cookie = setCookies.map((c) => String(c).split(';')[0]).join('; ');
+
+  const createRes = await fetch(`${baseUrl}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: baseUrl },
+    body: JSON.stringify({ roomId, name: roomId, owner: 'E2E Provisioner' })
+  });
+  assert.strictEqual(createRes.status, 201, `Room creation failed for ${roomId}`);
+
+  const shareRes = await fetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: baseUrl },
+    body: JSON.stringify({ role: 'editor', ttlSeconds: 3600 })
+  });
+  assert.strictEqual(shareRes.status, 201, `Share token mint failed for ${roomId}`);
+  const { token } = await shareRes.json();
+  return token;
+}
+
+async function openIsolatedClient(browserCdp, room, user, downloadDir, shareToken) {
   const { browserContextId } = await browserCdp.send('Target.createBrowserContext', {
     disposeOnDetach: true
   });
-  const url = `${BASE_URL}/?room=${encodeURIComponent(room)}&user=${encodeURIComponent(user)}`;
+  const url = `${BASE_URL}/?room=${encodeURIComponent(room)}&share=${encodeURIComponent(shareToken)}&user=${encodeURIComponent(user)}`;
   const { targetId } = await browserCdp.send('Target.createTarget', {
     url: 'about:blank',
     width: 1280,
@@ -278,6 +307,12 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir) {
     15000,
     'initial sync'
   );
+  const currentSearch = await evalJs(`window.location.search`);
+  assert.strictEqual(
+    new URLSearchParams(currentSearch).has('share'),
+    false,
+    'Share token must be removed from browser address bar after exchange'
+  );
 
   return {
     user,
@@ -416,9 +451,20 @@ async function main() {
   console.log('======================================================================');
   console.log(`Server: ${BASE_URL} | Browser: ${path.basename(BROWSER_EXE)}`);
 
+  const dataTemp = path.join(tempRoot, 'data');
+  const uploadsTemp = path.join(tempRoot, 'uploads');
+  fs.mkdirSync(dataTemp, { recursive: true });
+  fs.mkdirSync(uploadsTemp, { recursive: true });
+
   const serverProc = spawn('node', ['server.js'], {
     cwd: ROOT_DIR,
-    env: { ...process.env, PORT: String(PORT) },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      SESSION_SECRET: 'phase5-e2e-strong-session-secret-0123456789abcdef',
+      DATA_ROOT: dataTemp,
+      UPLOADS_DIR: uploadsTemp
+    },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   serverProc.stderr.on('data', (chunk) => {
@@ -480,14 +526,15 @@ async function main() {
     // ------------------------------------------------------------------
     console.log('\n▶ TEST 1: 5-User Concurrent WebSocket Sync & Awareness Cursors');
     const syncRoom = `phase5-sync-${ts}`;
+    const syncShare = await provisionRoomWithShareToken(BASE_URL, syncRoom);
     const users5 = [];
-    const client1 = await openIsolatedClient(browserCdp, syncRoom, 'Peer-1', downloadDir);
+    const client1 = await openIsolatedClient(browserCdp, syncRoom, 'Peer-1', downloadDir, syncShare);
     users5.push(client1);
     clientsToCleanup.push(client1);
     // Remaining 4 join with a short stagger so Windows Edge initializes all 4 incognito GPU windows cleanly
     const others = [];
     for (const name of ['Peer-2', 'Peer-3', 'Peer-4', 'Peer-5']) {
-      others.push(await openIsolatedClient(browserCdp, syncRoom, name, downloadDir));
+      others.push(await openIsolatedClient(browserCdp, syncRoom, name, downloadDir, syncShare));
     }
     users5.push(...others);
     clientsToCleanup.push(...others);
@@ -569,9 +616,10 @@ async function main() {
     // ------------------------------------------------------------------
     console.log('\n▶ TEST 2: Alice & Bob Simultaneous Offline Edits, Conflict Badge & ORIGINS.RESTORE');
     const chaosRoom = `phase5-chaos-${ts}`;
-    const alice = await openIsolatedClient(browserCdp, chaosRoom, 'Alice', downloadDir);
+    const chaosShare = await provisionRoomWithShareToken(BASE_URL, chaosRoom);
+    const alice = await openIsolatedClient(browserCdp, chaosRoom, 'Alice', downloadDir, chaosShare);
     clientsToCleanup.push(alice);
-    const bob = await openIsolatedClient(browserCdp, chaosRoom, 'Bob', downloadDir);
+    const bob = await openIsolatedClient(browserCdp, chaosRoom, 'Bob', downloadDir, chaosShare);
     clientsToCleanup.push(bob);
 
     // Wait until Bob also sees Alice in Awareness (room synced)
@@ -835,7 +883,8 @@ async function main() {
     // ------------------------------------------------------------------
     console.log('\n▶ TEST 4: 500+ Mixed Object 60 FPS Stress Test & Viewport Culling');
     const perfRoom = `phase5-perf-${ts}`;
-    const perfClient = await openIsolatedClient(browserCdp, perfRoom, 'PerfTester', downloadDir);
+    const perfShare = await provisionRoomWithShareToken(BASE_URL, perfRoom);
+    const perfClient = await openIsolatedClient(browserCdp, perfRoom, 'PerfTester', downloadDir, perfShare);
     clientsToCleanup.push(perfClient);
 
     // Populate 520+ mixed objects (frames, shapes, stickies, circles, connectors) across pan offsets via Templates UI!

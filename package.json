@@ -8,13 +8,15 @@
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
     "start": "node server.js",
     "relay": "node server.js",
+    "share:legacy": "node scripts/mint-share-links.js",
     "test": "node tests/crdt/acceptance.test.js",
     "test:features": "node tests/features_test.js",
     "test:fuzz": "node tests/crdt_fuzz.test.js",
     "test:scale": "node tests/benchmark_scale.js",
     "test:load": "node tests/load_test.js",
     "test:1000": "node tests/benchmark_1000_workers.js",
-    "test:all": "node tests/crdt/acceptance.test.js && node tests/crdt_fuzz.test.js && node tests/features_test.js && node tests/benchmark_scale.js && node tests/load_test.js && node tests/benchmark_1000_workers.js"
+    "test:security": "node tests/security_auth.test.js",
+    "test:all": "node tests/crdt/acceptance.test.js && node tests/crdt_fuzz.test.js && node tests/features_test.js && node tests/security_auth.test.js && node tests/benchmark_scale.js && node tests/load_test.js && node tests/benchmark_1000_workers.js"
   },
   "dependencies": {
     "@radix-ui/react-menubar": "^1.2.1",

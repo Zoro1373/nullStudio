@@ -30,6 +30,7 @@ export interface CRDTStoreOptions {
   enableIndexedDB?: boolean;
   enableWebrtc?: boolean;
   onRoomDeleted?: (roomName: string) => void;
+  onAccessRevoked?: (roomName: string, reason?: string) => void;
 }
 
 const PALETTE = ['#fef08a', '#bbf7d0', '#fbcfe8', '#bfdbfe', '#fed7aa', '#ddd6fe'];
@@ -102,7 +103,9 @@ export class CRDTStore {
   private activityListeners = new Set<(activities: ActivityItem[]) => void>();
   private votingListeners = new Set<(session: VotingSession | null) => void>();
   private roomDeletedListeners = new Set<(roomName: string) => void>();
+  private accessRevokedListeners = new Set<(roomName: string, reason?: string) => void>();
   private roomDeletedHandled = false;
+  private accessRevokedHandled = false;
   private chaosTimer: any = null;
 
   constructor(options: CRDTStoreOptions = {}) {
@@ -110,6 +113,9 @@ export class CRDTStore {
     this.roomName = rawRoom.startsWith('board-v1-') ? rawRoom : `board-v1-${rawRoom}`;
     if (options.onRoomDeleted) {
       this.roomDeletedListeners.add(options.onRoomDeleted);
+    }
+    if (options.onAccessRevoked) {
+      this.accessRevokedListeners.add(options.onAccessRevoked);
     }
     this.localOrigin = 'client_' + nanoid(8);
     this.userName = options.userName || `User-${this.localOrigin.substring(7, 11)}`;
@@ -180,9 +186,13 @@ export class CRDTStore {
       });
 
       this.wsProvider.on('connection-close', (event: CloseEvent | null) => {
-        if (event && event.code === 4410 && !this.roomDeletedHandled) {
+        if (!event) return;
+        if (event.code === 4410 && !this.roomDeletedHandled) {
           this.roomDeletedHandled = true;
           void this.handleRemoteRoomDeleted();
+        } else if ((event.code === 4403 || event.code === 4401) && !this.accessRevokedHandled) {
+          this.accessRevokedHandled = true;
+          this.handleRemoteAccessRevoked(event.reason || 'Access revoked or expired');
         }
       });
 
@@ -1734,6 +1744,24 @@ export class CRDTStore {
     }
 
     this.roomDeletedListeners.forEach((cb) => cb(this.roomName));
+  }
+
+  public onAccessRevoked(cb: (roomName: string, reason?: string) => void): () => void {
+    this.accessRevokedListeners.add(cb);
+    return () => this.accessRevokedListeners.delete(cb);
+  }
+
+  private handleRemoteAccessRevoked(reason: string): void {
+    if (this.wsProvider) {
+      this.wsProvider.shouldConnect = false;
+      try {
+        this.wsProvider.disconnect();
+      } catch {}
+    }
+    this.connectionStatus = 'offline';
+    this.notifyStatusChanged();
+    this.notifySyncDebug();
+    this.accessRevokedListeners.forEach((cb) => cb(this.roomName, reason));
   }
 
   public destroy(): void {

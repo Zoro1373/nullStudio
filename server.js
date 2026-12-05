@@ -10,19 +10,48 @@ const WebSocket = require('ws');
 const Y = require('yjs');
 const decoding = require('lib0/dist/decoding.cjs');
 const { setupWSConnection, setPersistence, getYDoc, docs } = require('y-websocket/bin/utils');
+const {
+  SESSION_COOKIE_NAME,
+  DEFAULT_SESSION_TTL_MS,
+  loadDotEnvIfPresent,
+  initSecurityConfig,
+  constantTimeEqualStrings,
+  signPayload,
+  verifySignedToken,
+  createShareToken,
+  verifyShareToken,
+  parseCookies,
+  formatSessionCookie,
+  formatClearSessionCookie,
+  isOriginAllowed,
+  normalizeCanonicalRoomId,
+  migrateLegacyRoomsStore
+} = require('./lib/roomAuth');
 
-const PORT = process.env.PORT || 3000;
+loadDotEnvIfPresent(__dirname);
+
+let security;
+try {
+  security = initSecurityConfig();
+} catch (cfgErr) {
+  console.error(cfgErr.message);
+  process.exit(1);
+}
+
+const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'dist');
 const ROOT_PUBLIC_ALLOWLIST = new Set(['icon.svg', 'manifest.json']);
-const DATA_DIR = path.join(__dirname, 'data');
-const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const DATA_DIR = process.env.DATA_ROOT ? path.resolve(process.env.DATA_ROOT) : path.join(__dirname, 'data');
+const BACKUPS_DIR = process.env.BACKUPS_DIR ? path.resolve(process.env.BACKUPS_DIR) : path.join(DATA_DIR, 'backups');
+const UPLOADS_DIR = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : path.join(__dirname, 'uploads');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_UPSTREAM_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 // Tombstones for explicitly deleted rooms to reject late WS reconnects or disk rewrites
 const deletedRooms = new Set();
+const deletedRoomAuthorizedSubs = new Map(); // canonicalRoomId -> Set<string> of former authorized subs/grants
 
 function isValidRoomId(roomId) {
   return typeof roomId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(roomId);
@@ -346,22 +375,215 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-// Room Store with RBAC & Metadata
+// Room Store with Server-Side Ownership, Share Tokens & Idempotent Legacy Migration
 let roomsMetadata = {};
-if (fs.existsSync(ROOMS_FILE)) {
-  try {
-    roomsMetadata = JSON.parse(fs.readFileSync(ROOMS_FILE, 'utf8'));
-  } catch (e) {
-    roomsMetadata = {};
-  }
+const migrationResult = migrateLegacyRoomsStore(ROOMS_FILE);
+roomsMetadata = migrationResult.rooms;
+if (migrationResult.migratedCount > 0) {
+  console.log(
+    `[auth-migration] Migrated ${migrationResult.migratedCount} legacy room(s) as ownerless; backup written to ${path.basename(migrationResult.backupPath)}`
+  );
 }
 
 function saveRoomsMetadata() {
   try {
-    fs.writeFileSync(ROOMS_FILE, JSON.stringify(roomsMetadata, null, 2), 'utf8');
+    const tmpPath = `${ROOMS_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(roomsMetadata, null, 2), 'utf8');
+    fs.renameSync(tmpPath, ROOMS_FILE);
   } catch (e) {
     console.error('Failed to save rooms metadata:', e);
   }
+}
+
+// Server-side Session & Room Grant Store (keyed by signed cookie sid)
+let sessionsStore = {};
+if (fs.existsSync(SESSIONS_FILE)) {
+  try {
+    const rawSess = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    if (rawSess && typeof rawSess === 'object' && !Array.isArray(rawSess)) {
+      const now = Date.now();
+      for (const [sid, s] of Object.entries(rawSess)) {
+        if (s && typeof s.expiresAt === 'number' && s.expiresAt > now) {
+          sessionsStore[sid] = s;
+        }
+      }
+    }
+  } catch {
+    sessionsStore = {};
+  }
+}
+
+function saveSessionsStore() {
+  try {
+    const tmpPath = `${SESSIONS_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(sessionsStore, null, 2), 'utf8');
+    fs.renameSync(tmpPath, SESSIONS_FILE);
+  } catch (e) {
+    console.error('Failed to save sessions store:', e);
+  }
+}
+
+// Active WebSocket connection registry per canonical roomId (enables immediate disconnect on revoke/delete)
+const activeRoomSockets = new Map(); // canonicalRoomId -> Set<WebSocket>
+
+function registerRoomSocket(canonicalRoomId, ws) {
+  if (!activeRoomSockets.has(canonicalRoomId)) {
+    activeRoomSockets.set(canonicalRoomId, new Set());
+  }
+  activeRoomSockets.get(canonicalRoomId).add(ws);
+}
+
+function unregisterRoomSocket(canonicalRoomId, ws) {
+  const set = activeRoomSockets.get(canonicalRoomId);
+  if (set) {
+    set.delete(ws);
+    if (set.size === 0) activeRoomSockets.delete(canonicalRoomId);
+  }
+}
+
+function resolveExistingRoomKey(rawId) {
+  if (!isValidRoomId(rawId)) return null;
+  if (roomsMetadata[rawId]) return rawId;
+  const altId = rawId.startsWith('board-v1-') ? rawId.slice('board-v1-'.length) : `board-v1-${rawId}`;
+  if (isValidRoomId(altId) && roomsMetadata[altId]) return altId;
+  return null;
+}
+
+function getRoomCandidateIds(rawId) {
+  if (!isValidRoomId(rawId)) return [];
+  const altId = rawId.startsWith('board-v1-') ? rawId.slice('board-v1-'.length) : `board-v1-${rawId}`;
+  return Array.from(new Set([rawId, altId].filter(isValidRoomId)));
+}
+
+function createServerSessionRecord({ isAdmin = false } = {}) {
+  const now = Date.now();
+  const sid = crypto.randomUUID();
+  const sub = isAdmin ? 'admin' : `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const exp = now + DEFAULT_SESSION_TTL_MS;
+  const record = {
+    sid,
+    sub,
+    isAdmin: Boolean(isAdmin),
+    grants: {},
+    createdAt: now,
+    expiresAt: exp
+  };
+  sessionsStore[sid] = record;
+  saveSessionsStore();
+  const cookiePayload = {
+    v: 1,
+    typ: 'session',
+    sid,
+    sub,
+    isAdmin: Boolean(isAdmin),
+    iat: now,
+    exp
+  };
+  const signedCookie = signPayload(cookiePayload, security.sessionSecret);
+  return { record, signedCookie };
+}
+
+function getAuthenticatedSession(req) {
+  const providedAdminKey = req.headers['x-admin-key'];
+  if (providedAdminKey !== undefined) {
+    if (!security.adminKey || !constantTimeEqualStrings(String(providedAdminKey), security.adminKey)) {
+      return { invalidAdminKey: true, session: null };
+    }
+    return {
+      invalidAdminKey: false,
+      session: {
+        sid: null,
+        sub: 'admin',
+        isAdmin: true,
+        viaAdminKey: true,
+        grants: {}
+      }
+    };
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  const rawCookie = cookies[SESSION_COOKIE_NAME];
+  if (!rawCookie) {
+    return { invalidAdminKey: false, session: null };
+  }
+
+  const payload = verifySignedToken(rawCookie, security.sessionSecret);
+  if (!payload || payload.typ !== 'session' || typeof payload.sid !== 'string') {
+    return { invalidAdminKey: false, session: null };
+  }
+
+  const stored = sessionsStore[payload.sid];
+  if (!stored || typeof stored.expiresAt !== 'number' || stored.expiresAt <= Date.now()) {
+    if (stored) {
+      delete sessionsStore[payload.sid];
+      saveSessionsStore();
+    }
+    return { invalidAdminKey: false, session: null };
+  }
+
+  return { invalidAdminKey: false, session: stored };
+}
+
+function resolveRoomAccess(session, roomKey) {
+  if (!session || !roomKey) return null;
+  const room = roomsMetadata[roomKey];
+  if (!room) return null;
+  if (session.isAdmin) {
+    return { role: 'admin', viaJti: null, expiresAt: null };
+  }
+  if (room.ownerId && room.ownerId === session.sub) {
+    return { role: 'owner', viaJti: null, expiresAt: null };
+  }
+  const grant = session.grants && session.grants[roomKey];
+  if (!grant) return null;
+  if (typeof grant.expiresAt !== 'number' || grant.expiresAt <= Date.now()) {
+    delete session.grants[roomKey];
+    if (session.sid) saveSessionsStore();
+    return null;
+  }
+  if (
+    grant.viaJti &&
+    ((room.revokedTokens && room.revokedTokens[grant.viaJti]) ||
+      (room.shares && room.shares[grant.viaJti] && room.shares[grant.viaJti].revoked))
+  ) {
+    delete session.grants[roomKey];
+    if (session.sid) saveSessionsStore();
+    return null;
+  }
+  if (grant.role !== 'editor' && grant.role !== 'viewer') return null;
+  return {
+    role: grant.role,
+    viaJti: grant.viaJti || null,
+    expiresAt: grant.expiresAt
+  };
+}
+
+function sanitizeRoomForClient(roomKey, meta, role) {
+  const candidateIds = getRoomCandidateIds(roomKey);
+  let activePeers = 0;
+  for (const cid of candidateIds) {
+    const activeDoc = docs ? docs.get(cid) : null;
+    if (activeDoc && activeDoc.conns) {
+      activePeers += activeDoc.conns.size;
+    }
+  }
+  const canManageShares = role === 'owner' || role === 'admin';
+  const shareCount = canManageShares && meta.shares
+    ? Object.values(meta.shares).filter((s) => s && !s.revoked && s.expiresAt > Date.now()).length
+    : undefined;
+
+  return {
+    id: meta.id || roomKey,
+    name: meta.name || roomKey,
+    owner: meta.owner || (meta.legacyUnowned ? 'Legacy Room' : 'Workspace Owner'),
+    workspace: meta.workspace || 'Core Studio',
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+    legacyUnowned: Boolean(meta.legacyUnowned),
+    activePeers,
+    myRole: role,
+    ...(canManageShares ? { activeShareCount: shareCount } : {})
+  };
 }
 
 // Durable Non-Blocking Server-Side Persistence for Yjs Documents (batched async I/O for 1,000+ concurrent clients)
@@ -624,44 +846,314 @@ function readRequestBody(req) {
   });
 }
 
-function sendJson(res, statusCode, data) {
+function getCorsHeaders(req) {
+  const originHeader = req && req.headers ? req.headers.origin : undefined;
+  if (originHeader && isOriginAllowed(originHeader, req, security.allowedOrigins)) {
+    return {
+      'Access-Control-Allow-Origin': originHeader.trim(),
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Key, X-Requested-With',
+      Vary: 'Origin'
+    };
+  }
+  return { Vary: 'Origin' };
+}
+
+function sendJson(res, statusCode, data, req = null, extraHeaders = {}) {
+  const corsHeaders = req ? getCorsHeaders(req) : { Vary: 'Origin' };
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With'
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    ...corsHeaders,
+    ...extraHeaders
   });
   res.end(JSON.stringify(data));
 }
 
+function requireAuthSession(req, res) {
+  const { invalidAdminKey, session } = getAuthenticatedSession(req);
+  if (invalidAdminKey) {
+    sendJson(res, 403, { error: 'Invalid admin key' }, req);
+    return null;
+  }
+  if (!session) {
+    sendJson(res, 401, { error: 'Authentication required' }, req);
+    return null;
+  }
+  return session;
+}
+
 const server = http.createServer(async (req, res) => {
-  // CORS Preflight
+  const originHeader = req.headers.origin;
+  const parsedUrl = new URL(req.url || '/', 'http://localhost');
+  const pathname = parsedUrl.pathname;
+
+  // Enforce Origin check: reject disallowed cross-origin browser requests
+  if (originHeader && !isOriginAllowed(originHeader, req, security.allowedOrigins)) {
+    if (
+      req.method === 'OPTIONS' ||
+      pathname.startsWith('/api/') ||
+      pathname.startsWith('/uploads/') ||
+      (req.method !== 'GET' && req.method !== 'HEAD')
+    ) {
+      return sendJson(res, 403, { error: 'Cross-origin request blocked by CORS policy' }, req);
+    }
+  }
+
+  // CORS Preflight (same-origin / explicitly configured ALLOWED_ORIGINS only)
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With'
-    });
+    res.writeHead(204, getCorsHeaders(req));
     res.end();
     return;
   }
 
-  const parsedUrl = new URL(req.url || '/', 'http://localhost');
-  const pathname = parsedUrl.pathname;
+  // 0. Authentication & Share-Token Exchange Endpoints
+  if (pathname === '/api/auth/session' && req.method === 'GET') {
+    const { invalidAdminKey, session } = getAuthenticatedSession(req);
+    if (invalidAdminKey) {
+      return sendJson(res, 403, { authenticated: false, error: 'Invalid admin key' }, req);
+    }
+    if (!session) {
+      return sendJson(res, 200, { authenticated: false, userId: null, isAdmin: false }, req);
+    }
+    return sendJson(
+      res,
+      200,
+      { authenticated: true, userId: session.sub, isAdmin: Boolean(session.isAdmin) },
+      req
+    );
+  }
 
-  // 1. Health check
-  if (pathname === '/api/health') {
-    return sendJson(res, 200, {
-      status: 'ok',
-      version: '2.0.0',
-      activeDocs: docs.size,
-      uptime: process.uptime(),
-      serverTime: new Date().toISOString()
+  if (pathname === '/api/auth/session' && req.method === 'POST') {
+    const existing = getAuthenticatedSession(req);
+    if (existing.invalidAdminKey) {
+      return sendJson(res, 403, { error: 'Invalid admin key' }, req);
+    }
+    if (existing.session && existing.session.sid) {
+      const payload = {
+        v: 1,
+        typ: 'session',
+        sid: existing.session.sid,
+        sub: existing.session.sub,
+        isAdmin: Boolean(existing.session.isAdmin),
+        iat: Date.now(),
+        exp: existing.session.expiresAt
+      };
+      const signed = signPayload(payload, security.sessionSecret);
+      return sendJson(
+        res,
+        200,
+        { authenticated: true, userId: existing.session.sub, isAdmin: Boolean(existing.session.isAdmin) },
+        req,
+        { 'Set-Cookie': formatSessionCookie(signed, req, security.isProd) }
+      );
+    }
+    const { record, signedCookie } = createServerSessionRecord({ isAdmin: false });
+    return sendJson(
+      res,
+      201,
+      { authenticated: true, userId: record.sub, isAdmin: false },
+      req,
+      { 'Set-Cookie': formatSessionCookie(signedCookie, req, security.isProd) }
+    );
+  }
+
+  if (pathname === '/api/auth/admin' && req.method === 'POST') {
+    if (!security.adminKey) {
+      return sendJson(res, 503, { error: 'ADMIN_KEY is not configured on the server' }, req);
+    }
+    try {
+      const body = await readRequestBody(req);
+      const suppliedKey = String(req.headers['x-admin-key'] || body.adminKey || '');
+      if (!constantTimeEqualStrings(suppliedKey, security.adminKey)) {
+        return sendJson(res, 403, { error: 'Invalid admin key' }, req);
+      }
+      const existing = getAuthenticatedSession(req);
+      if (existing.session && existing.session.sid && sessionsStore[existing.session.sid]) {
+        const rec = sessionsStore[existing.session.sid];
+        rec.isAdmin = true;
+        saveSessionsStore();
+        const signed = signPayload(
+          {
+            v: 1,
+            typ: 'session',
+            sid: rec.sid,
+            sub: rec.sub,
+            isAdmin: true,
+            iat: Date.now(),
+            exp: rec.expiresAt
+          },
+          security.sessionSecret
+        );
+        return sendJson(
+          res,
+          200,
+          { authenticated: true, userId: rec.sub, isAdmin: true },
+          req,
+          { 'Set-Cookie': formatSessionCookie(signed, req, security.isProd) }
+        );
+      }
+      const { record, signedCookie } = createServerSessionRecord({ isAdmin: true });
+      return sendJson(
+        res,
+        200,
+        { authenticated: true, userId: record.sub, isAdmin: true },
+        req,
+        { 'Set-Cookie': formatSessionCookie(signedCookie, req, security.isProd) }
+      );
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid admin authentication request' }, req);
+    }
+  }
+
+  if (pathname === '/api/auth/logout' && req.method === 'POST') {
+    const existing = getAuthenticatedSession(req);
+    if (existing.session && existing.session.sid && sessionsStore[existing.session.sid]) {
+      const targetSid = existing.session.sid;
+      delete sessionsStore[targetSid];
+      saveSessionsStore();
+      for (const [, sockSet] of activeRoomSockets.entries()) {
+        for (const ws of Array.from(sockSet)) {
+          if (ws._authSid === targetSid) {
+            try {
+              ws.close(4401, 'Session ended');
+            } catch {}
+          }
+        }
+      }
+    }
+    return sendJson(res, 200, { success: true }, req, {
+      'Set-Cookie': formatClearSessionCookie(req, security.isProd)
     });
   }
 
-  // 1.5 Binary Media Upload & Safe Static Serving
+  if (pathname === '/api/auth/exchange' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const token = typeof body.token === 'string' ? body.token.trim() : '';
+      if (!token) {
+        return sendJson(res, 400, { error: 'Missing share token' }, req);
+      }
+      const tokenPayload = verifyShareToken(token, security.sessionSecret);
+      if (!tokenPayload) {
+        return sendJson(res, 401, { error: 'Invalid or expired share token' }, req);
+      }
+
+      const tokenRoomKey = resolveExistingRoomKey(tokenPayload.roomId);
+      if (!tokenRoomKey || !roomsMetadata[tokenRoomKey]) {
+        return sendJson(res, 404, { error: 'Shared room no longer exists' }, req);
+      }
+
+      if (body.roomId) {
+        const requestedKey = resolveExistingRoomKey(String(body.roomId).trim());
+        const normalizedReq = normalizeCanonicalRoomId(String(body.roomId).trim(), isValidRoomId);
+        const matchesTokenRoom =
+          requestedKey === tokenRoomKey ||
+          (normalizedReq &&
+            normalizeCanonicalRoomId(tokenRoomKey, isValidRoomId) === normalizedReq);
+        if (!matchesTokenRoom) {
+          return sendJson(res, 403, { error: 'Share token does not match the requested room' }, req);
+        }
+      }
+
+      const room = roomsMetadata[tokenRoomKey];
+      if (
+        (room.revokedTokens && room.revokedTokens[tokenPayload.jti]) ||
+        (room.shares && room.shares[tokenPayload.jti] && room.shares[tokenPayload.jti].revoked)
+      ) {
+        return sendJson(res, 403, { error: 'This share link has been revoked by the room owner' }, req);
+      }
+
+      const existing = getAuthenticatedSession(req);
+      if (existing.invalidAdminKey) {
+        return sendJson(res, 403, { error: 'Invalid admin key' }, req);
+      }
+
+      let sessRecord;
+      let signedCookie;
+      if (existing.session && existing.session.sid && sessionsStore[existing.session.sid]) {
+        sessRecord = sessionsStore[existing.session.sid];
+        signedCookie = signPayload(
+          {
+            v: 1,
+            typ: 'session',
+            sid: sessRecord.sid,
+            sub: sessRecord.sub,
+            isAdmin: Boolean(sessRecord.isAdmin),
+            iat: Date.now(),
+            exp: sessRecord.expiresAt
+          },
+          security.sessionSecret
+        );
+      } else {
+        const created = createServerSessionRecord({ isAdmin: false });
+        sessRecord = created.record;
+        signedCookie = created.signedCookie;
+      }
+
+      if (!sessRecord.grants || typeof sessRecord.grants !== 'object') {
+        sessRecord.grants = {};
+      }
+      sessRecord.grants[tokenRoomKey] = {
+        role: tokenPayload.role,
+        viaJti: tokenPayload.jti,
+        expiresAt: tokenPayload.exp
+      };
+      saveSessionsStore();
+
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          roomId: tokenRoomKey,
+          role: tokenPayload.role,
+          expiresAt: tokenPayload.exp,
+          userId: sessRecord.sub
+        },
+        req,
+        { 'Set-Cookie': formatSessionCookie(signedCookie, req, security.isProd) }
+      );
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid exchange request' }, req);
+    }
+  }
+
+  // 1. Health check (lightweight public status)
+  if (pathname === '/api/health') {
+    return sendJson(
+      res,
+      200,
+      {
+        status: 'ok',
+        version: '2.0.0',
+        uptime: process.uptime(),
+        serverTime: new Date().toISOString()
+      },
+      req
+    );
+  }
+
+  // 1.5 Binary Media Upload & Authenticated Static Serving
   if (pathname === '/api/upload' && req.method === 'POST') {
+    const session = requireAuthSession(req, res);
+    if (!session) {
+      req.resume();
+      return;
+    }
+
+    const reqRoomParam = parsedUrl.searchParams.get('roomId');
+    if (reqRoomParam) {
+      const roomKey = resolveExistingRoomKey(reqRoomParam);
+      const access = roomKey ? resolveRoomAccess(session, roomKey) : null;
+      if (!access || access.role === 'viewer') {
+        req.resume();
+        return sendJson(res, 403, { error: 'Write permission required to upload media to this room' }, req);
+      }
+    }
+
     const contentType = String(req.headers['content-type'] || '')
       .split(';')[0]
       .trim()
@@ -669,50 +1161,63 @@ const server = http.createServer(async (req, res) => {
     const ext = ALLOWED_IMAGE_MIME_TYPES[contentType];
     if (!ext) {
       req.resume();
-      return sendJson(res, 415, {
-        error: 'Unsupported media type. Allowed: image/webp, image/png, image/jpeg, image/gif'
-      });
+      return sendJson(
+        res,
+        415,
+        {
+          error: 'Unsupported media type. Allowed: image/webp, image/png, image/jpeg, image/gif'
+        },
+        req
+      );
     }
 
     const declaredLen = Number(req.headers['content-length']);
     if (Number.isFinite(declaredLen) && declaredLen > MAX_UPLOAD_BYTES) {
       req.resume();
-      return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' });
+      return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' }, req);
     }
 
     try {
       const buffer = await readBinaryBody(req, MAX_UPLOAD_BYTES);
       if (!buffer || buffer.length === 0) {
-        return sendJson(res, 400, { error: 'Empty upload body' });
+        return sendJson(res, 400, { error: 'Empty upload body' }, req);
       }
 
       const detected = detectImageSignature(buffer);
       if (!detected || detected.mime !== contentType) {
-        return sendJson(res, 400, {
-          error: 'Upload binary signature does not match declared image MIME type'
-        });
+        return sendJson(
+          res,
+          400,
+          {
+            error: 'Upload binary signature does not match declared image MIME type'
+          },
+          req
+        );
       }
 
       const filename = `${crypto.randomUUID()}${detected.ext}`;
       const destPath = path.join(UPLOADS_DIR, filename);
       await fsPromises.writeFile(destPath, buffer);
 
-      return sendJson(res, 201, { url: `/uploads/${filename}` });
+      return sendJson(res, 201, { url: `/uploads/${filename}` }, req);
     } catch (e) {
       if (e && e.statusCode === 413) {
-        return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' });
+        return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' }, req);
       }
-      return sendJson(res, 500, { error: e.message || 'Upload failed' });
+      return sendJson(res, 500, { error: 'Upload failed' }, req);
     }
   }
 
   if (pathname.startsWith('/uploads/') && req.method === 'GET') {
+    const session = requireAuthSession(req, res);
+    if (!session) return;
+
     const rawRel = pathname.slice('/uploads/'.length);
     let decodedRel;
     try {
       decodedRel = decodeURIComponent(rawRel);
     } catch {
-      return sendJson(res, 400, { error: 'Invalid upload filename' });
+      return sendJson(res, 400, { error: 'Invalid upload filename' }, req);
     }
 
     if (
@@ -724,19 +1229,19 @@ const server = http.createServer(async (req, res) => {
       path.basename(decodedRel) !== decodedRel ||
       !/^[a-zA-Z0-9._-]+$/.test(decodedRel)
     ) {
-      return sendJson(res, 400, { error: 'Invalid upload filename' });
+      return sendJson(res, 400, { error: 'Invalid upload filename' }, req);
     }
 
     const resolvedUploads = path.resolve(UPLOADS_DIR);
     const resolvedFile = path.resolve(UPLOADS_DIR, decodedRel);
     if (!resolvedFile.startsWith(resolvedUploads + path.sep)) {
-      return sendJson(res, 400, { error: 'Invalid upload path' });
+      return sendJson(res, 400, { error: 'Invalid upload path' }, req);
     }
 
     try {
       const stats = await fsPromises.stat(resolvedFile);
       if (!stats.isFile()) {
-        return sendJson(res, 404, { error: 'Uploaded file not found' });
+        return sendJson(res, 404, { error: 'Uploaded file not found' }, req);
       }
 
       const ext = path.extname(decodedRel).toLowerCase();
@@ -744,207 +1249,418 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         'Content-Type': contentType,
         'Content-Length': stats.size,
-        'Cache-Control': 'public, max-age=31536000, immutable',
-        'Access-Control-Allow-Origin': '*',
-        'X-Content-Type-Options': 'nosniff'
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        ...getCorsHeaders(req)
       });
       fs.createReadStream(resolvedFile).pipe(res);
       return;
     } catch {
-      return sendJson(res, 404, { error: 'Uploaded file not found' });
+      return sendJson(res, 404, { error: 'Uploaded file not found' }, req);
     }
   }
 
-  // 2. Room Management & RBAC API
+  // 2. Room Management, Share Links & Server-Side RBAC API
   if (pathname === '/api/rooms' && req.method === 'GET') {
-    const normalizedRooms = {};
+    const session = requireAuthSession(req, res);
+    if (!session) return;
+
+    const visibleRooms = {};
     for (const [id, meta] of Object.entries(roomsMetadata)) {
       if (!meta || typeof meta !== 'object') continue;
-      const activeDoc = docs ? docs.get(id) : null;
-      normalizedRooms[id] = {
-        ...meta,
-        id: meta.id || id,
-        workspace: meta.workspace || 'Core Studio',
-        activePeers: activeDoc && activeDoc.conns ? activeDoc.conns.size : 0
-      };
+      const access = resolveRoomAccess(session, id);
+      if (!access) continue;
+      visibleRooms[id] = sanitizeRoomForClient(id, meta, access.role);
     }
-    return sendJson(res, 200, { rooms: normalizedRooms });
+    return sendJson(res, 200, { rooms: visibleRooms }, req);
   }
 
   if (pathname === '/api/rooms' && req.method === 'POST') {
+    const session = requireAuthSession(req, res);
+    if (!session) {
+      req.resume();
+      return;
+    }
+
     try {
       const body = await readRequestBody(req);
-      const roomId = body.roomId
+      const requestedId = body.roomId
         ? String(body.roomId).trim()
-        : 'board-v1-' + Math.random().toString(36).substring(2, 9);
-      if (!isValidRoomId(roomId)) {
-        return sendJson(res, 400, {
-          error: 'Invalid roomId. Only 1-80 alphanumeric characters, hyphens, and underscores are allowed.'
-        });
+        : 'board-v1-' + crypto.randomUUID().slice(0, 8);
+      if (!isValidRoomId(requestedId)) {
+        return sendJson(
+          res,
+          400,
+          {
+            error: 'Invalid roomId. Only 1-80 alphanumeric characters, hyphens, and underscores are allowed.'
+          },
+          req
+        );
       }
+
+      const existingKey = resolveExistingRoomKey(requestedId);
+      if (existingKey && roomsMetadata[existingKey]) {
+        const access = resolveRoomAccess(session, existingKey);
+        if (!access || (access.role !== 'owner' && access.role !== 'admin')) {
+          return sendJson(res, 403, { error: 'Forbidden: room already exists' }, req);
+        }
+      }
+
+      const targetKey = existingKey || requestedId;
+      const existing = roomsMetadata[targetKey];
 
       const name =
         typeof body.name === 'string' && body.name.trim()
           ? body.name.trim().slice(0, 120)
-          : 'Untitled Workspace';
-      const owner =
+          : existing?.name || 'Untitled Workspace';
+      const ownerDisplay =
         typeof body.owner === 'string' && body.owner.trim()
           ? body.owner.trim().slice(0, 80)
-          : 'Alice';
+          : existing?.owner || 'Workspace Owner';
       const workspace =
         typeof body.workspace === 'string' && body.workspace.trim()
           ? body.workspace.trim().slice(0, 60)
-          : 'Core Studio';
+          : existing?.workspace || 'Core Studio';
 
-      const wsAlias = roomId.startsWith('board-v1-') ? roomId : `board-v1-${roomId}`;
-      deletedRooms.delete(roomId);
-      deletedRooms.delete(wsAlias);
-      const existing = roomsMetadata[roomId];
-      roomsMetadata[roomId] = {
-        id: roomId,
+      for (const cid of getRoomCandidateIds(targetKey)) {
+        deletedRooms.delete(cid);
+        deletedRoomAuthorizedSubs.delete(cid);
+      }
+
+      roomsMetadata[targetKey] = {
+        id: targetKey,
         name,
-        owner: existing?.owner || owner,
+        owner: existing?.owner || ownerDisplay,
+        ownerId: existing ? existing.ownerId : session.isAdmin ? null : session.sub,
+        legacyUnowned: existing ? Boolean(existing.legacyUnowned) : false,
+        migratedV2: true,
         workspace,
         createdAt: existing?.createdAt || Date.now(),
         updatedAt: Date.now(),
-        permissions: existing?.permissions || {
-          [owner]: 'owner'
-        }
+        shares: existing?.shares || {},
+        revokedTokens: existing?.revokedTokens || {}
       };
       saveRoomsMetadata();
-      return sendJson(res, 201, { success: true, room: roomsMetadata[roomId] });
+
+      const assignedRole = session.isAdmin
+        ? 'admin'
+        : roomsMetadata[targetKey].ownerId === session.sub
+        ? 'owner'
+        : 'owner';
+      return sendJson(
+        res,
+        existing ? 200 : 201,
+        { success: true, room: sanitizeRoomForClient(targetKey, roomsMetadata[targetKey], assignedRole) },
+        req
+      );
     } catch (e) {
-      return sendJson(res, 400, { error: e.message });
+      return sendJson(res, 400, { error: 'Invalid room creation payload' }, req);
     }
   }
 
-  if (pathname.startsWith('/api/rooms/') && !pathname.endsWith('/backup') && req.method === 'DELETE') {
-    const rawSegment = pathname.slice('/api/rooms/'.length).replace(/\/+$/, '');
-    let roomId;
-    try {
-      roomId = decodeURIComponent(rawSegment);
-    } catch {
-      return sendJson(res, 400, { error: 'Invalid room id' });
-    }
+  if (pathname.startsWith('/api/rooms/')) {
+    const parts = pathname.split('/').filter(Boolean); // ['api', 'rooms', roomId, ...]
+    if (parts.length >= 3 && parts[0] === 'api' && parts[1] === 'rooms') {
+      let rawRoomId;
+      try {
+        rawRoomId = decodeURIComponent(parts[2]);
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid room id' }, req);
+      }
 
-    const paths = resolveBackupPaths(roomId);
-    if (!paths) {
-      return sendJson(res, 400, { error: 'Invalid room id' });
-    }
+      if (!isValidRoomId(rawRoomId)) {
+        return sendJson(res, 400, { error: 'Invalid room id' }, req);
+      }
 
-    const altDocId = roomId.startsWith('board-v1-') ? roomId.slice('board-v1-'.length) : `board-v1-${roomId}`;
-    const candidateDocIds = Array.from(new Set([roomId, altDocId].filter(isValidRoomId)));
+      const session = requireAuthSession(req, res);
+      if (!session) {
+        req.resume();
+        return;
+      }
 
-    for (const cid of candidateDocIds) {
-      deletedRooms.add(cid);
-    }
+      const roomKey = resolveExistingRoomKey(rawRoomId);
+      const access = roomKey ? resolveRoomAccess(session, roomKey) : null;
 
-    if (roomsMetadata[roomId]) {
-      delete roomsMetadata[roomId];
-      saveRoomsMetadata();
-    }
-
-    let closedClients = 0;
-    for (const cid of candidateDocIds) {
-      if (docs && docs.has(cid)) {
-        const activeDoc = docs.get(cid);
-        if (activeDoc) {
-          activeDoc._deleted = true;
-          if (typeof activeDoc._cancelPersistence === 'function') {
-            activeDoc._cancelPersistence();
+      // GET /api/rooms/:id
+      if (parts.length === 3 && req.method === 'GET') {
+        if (!roomKey) {
+          if (deletedRooms.has(rawRoomId)) {
+            return sendJson(res, 410, { error: 'Room has been deleted' }, req);
           }
-          docs.delete(cid);
-          if (activeDoc.conns) {
-            for (const [conn] of Array.from(activeDoc.conns.entries())) {
-              activeDoc.conns.delete(conn);
-              closedClients++;
+          return sendJson(res, 403, { error: 'Access denied or room unavailable' }, req);
+        }
+        if (!access) {
+          return sendJson(res, 403, { error: 'Forbidden: you do not have access to this room' }, req);
+        }
+        return sendJson(
+          res,
+          200,
+          { room: sanitizeRoomForClient(roomKey, roomsMetadata[roomKey], access.role) },
+          req
+        );
+      }
+
+      // DELETE /api/rooms/:id (Owner or Admin only)
+      if (parts.length === 3 && req.method === 'DELETE') {
+        if (!roomKey || !roomsMetadata[roomKey]) {
+          return sendJson(res, 404, { error: 'Room not found' }, req);
+        }
+        if (!access || (access.role !== 'owner' && access.role !== 'admin')) {
+          return sendJson(res, 403, { error: 'Only the room owner or an admin can delete this room' }, req);
+        }
+
+        const candidateDocIds = getRoomCandidateIds(roomKey);
+        const formerSubs = new Set();
+        if (roomsMetadata[roomKey].ownerId) formerSubs.add(roomsMetadata[roomKey].ownerId);
+        for (const sess of Object.values(sessionsStore)) {
+          if (sess && sess.grants && sess.grants[roomKey]) {
+            formerSubs.add(sess.sub);
+            delete sess.grants[roomKey];
+          }
+        }
+        saveSessionsStore();
+
+        for (const cid of candidateDocIds) {
+          deletedRooms.add(cid);
+          deletedRoomAuthorizedSubs.set(cid, formerSubs);
+        }
+
+        delete roomsMetadata[roomKey];
+        saveRoomsMetadata();
+
+        let closedClients = 0;
+        const activeSockets = activeRoomSockets.get(roomKey);
+        if (activeSockets) {
+          for (const conn of Array.from(activeSockets)) {
+            closedClients++;
+            try {
+              conn.close(4410, 'Room deleted');
+            } catch {}
+          }
+          activeRoomSockets.delete(roomKey);
+        }
+
+        for (const cid of candidateDocIds) {
+          if (docs && docs.has(cid)) {
+            const activeDoc = docs.get(cid);
+            if (activeDoc) {
+              activeDoc._deleted = true;
+              if (typeof activeDoc._cancelPersistence === 'function') {
+                activeDoc._cancelPersistence();
+              }
+              docs.delete(cid);
+              if (activeDoc.conns) {
+                for (const [conn] of Array.from(activeDoc.conns.entries())) {
+                  activeDoc.conns.delete(conn);
+                  try {
+                    conn.close(4410, 'Room deleted');
+                  } catch {}
+                }
+              }
               try {
-                conn.close(4410, 'Room deleted');
+                activeDoc.destroy();
               } catch {}
             }
           }
+
+          const cPaths = resolveBackupPaths(cid);
+          if (cPaths) {
+            try { if (fs.existsSync(cPaths.snapshotPath)) fs.unlinkSync(cPaths.snapshotPath); } catch {}
+            try { if (fs.existsSync(cPaths.journalPath)) fs.unlinkSync(cPaths.journalPath); } catch {}
+            try { if (fs.existsSync(cPaths.tmpSnapPath)) fs.unlinkSync(cPaths.tmpSnapPath); } catch {}
+          }
+        }
+
+        return sendJson(res, 200, { success: true, deleted: roomKey, closedClients }, req);
+      }
+
+      // Share Token Management: POST /api/rooms/:id/share, GET /api/rooms/:id/shares, DELETE /api/rooms/:id/share/:jti
+      if (parts[3] === 'share' && parts.length === 4 && req.method === 'POST') {
+        if (!roomKey || !roomsMetadata[roomKey]) {
+          return sendJson(res, 404, { error: 'Room not found' }, req);
+        }
+        if (!access || (access.role !== 'owner' && access.role !== 'admin')) {
+          return sendJson(res, 403, { error: 'Only the room owner or an admin can create share links' }, req);
+        }
+        try {
+          const body = await readRequestBody(req);
+          const role = body.role === 'viewer' ? 'viewer' : body.role === 'editor' ? 'editor' : null;
+          if (!role) {
+            return sendJson(res, 400, { error: 'Share role must be "editor" or "viewer"' }, req);
+          }
+          const created = createShareToken({
+            roomId: roomKey,
+            role,
+            secret: security.sessionSecret,
+            ttlSeconds: body.ttlSeconds
+          });
+          const room = roomsMetadata[roomKey];
+          if (!room.shares || typeof room.shares !== 'object') room.shares = {};
+          room.shares[created.jti] = {
+            jti: created.jti,
+            role: created.role,
+            createdAt: created.createdAt,
+            expiresAt: created.expiresAt,
+            revoked: false
+          };
+          saveRoomsMetadata();
+          return sendJson(res, 201, {
+            success: true,
+            roomId: roomKey,
+            jti: created.jti,
+            role: created.role,
+            expiresAt: created.expiresAt,
+            token: created.token
+          }, req);
+        } catch {
+          return sendJson(res, 400, { error: 'Invalid share token request' }, req);
+        }
+      }
+
+      if (parts[3] === 'shares' && parts.length === 4 && req.method === 'GET') {
+        if (!roomKey || !roomsMetadata[roomKey]) {
+          return sendJson(res, 404, { error: 'Room not found' }, req);
+        }
+        if (!access || (access.role !== 'owner' && access.role !== 'admin')) {
+          return sendJson(res, 403, { error: 'Only the room owner or an admin can inspect share links' }, req);
+        }
+        const room = roomsMetadata[roomKey];
+        const shares = Object.values(room.shares || {}).map((s) => ({
+          jti: s.jti,
+          role: s.role,
+          createdAt: s.createdAt,
+          expiresAt: s.expiresAt,
+          revoked: Boolean(s.revoked || (room.revokedTokens && room.revokedTokens[s.jti]))
+        }));
+        return sendJson(res, 200, { shares }, req);
+      }
+
+      if (parts[3] === 'share' && parts.length === 5 && req.method === 'DELETE') {
+        if (!roomKey || !roomsMetadata[roomKey]) {
+          return sendJson(res, 404, { error: 'Room not found' }, req);
+        }
+        if (!access || (access.role !== 'owner' && access.role !== 'admin')) {
+          return sendJson(res, 403, { error: 'Only the room owner or an admin can revoke share links' }, req);
+        }
+        const jti = decodeURIComponent(parts[4]);
+        if (!/^[a-zA-Z0-9_-]{4,64}$/.test(jti)) {
+          return sendJson(res, 400, { error: 'Invalid share token id' }, req);
+        }
+        const room = roomsMetadata[roomKey];
+        if (!room.revokedTokens || typeof room.revokedTokens !== 'object') room.revokedTokens = {};
+        room.revokedTokens[jti] = true;
+        if (room.shares && room.shares[jti]) {
+          room.shares[jti].revoked = true;
+        }
+        saveRoomsMetadata();
+
+        let revokedSessions = 0;
+        for (const sess of Object.values(sessionsStore)) {
+          if (sess && sess.grants && sess.grants[roomKey] && sess.grants[roomKey].viaJti === jti) {
+            delete sess.grants[roomKey];
+            revokedSessions++;
+          }
+        }
+        if (revokedSessions > 0) saveSessionsStore();
+
+        let disconnectedSockets = 0;
+        const sockSet = activeRoomSockets.get(roomKey);
+        if (sockSet) {
+          for (const ws of Array.from(sockSet)) {
+            if (ws._viaJti === jti) {
+              disconnectedSockets++;
+              unregisterRoomSocket(roomKey, ws);
+              try {
+                ws.close(4403, 'Share access revoked');
+              } catch {}
+            }
+          }
+        }
+        return sendJson(res, 200, { success: true, revoked: jti, disconnectedSockets }, req);
+      }
+
+      // 3. Server-side snapshot backup & restore API
+      if (parts[3] === 'backup' && parts.length === 4) {
+        if (!roomKey || !roomsMetadata[roomKey]) {
+          return sendJson(res, 404, { error: 'Room not found or has been deleted' }, req);
+        }
+        if (!access) {
+          return sendJson(res, 403, { error: 'Forbidden: no access to this room backup' }, req);
+        }
+        const paths = resolveBackupPaths(roomKey);
+        if (!paths) {
+          return sendJson(res, 400, { error: 'Invalid room id for backup' }, req);
+        }
+        const { snapshotPath } = paths;
+
+        if (req.method === 'GET') {
+          if (!fs.existsSync(snapshotPath)) {
+            const ydoc = getYDoc(roomKey);
+            const bytes = Y.encodeStateAsUpdate(ydoc);
+            fs.writeFileSync(snapshotPath, Buffer.from(bytes));
+          }
+          const data = fs.readFileSync(snapshotPath);
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${roomKey}_backup.bin"`,
+            'Content-Length': data.length,
+            'X-Content-Type-Options': 'nosniff',
+            ...getCorsHeaders(req)
+          });
+          return res.end(data);
+        }
+
+        if (req.method === 'POST') {
+          if (access.role !== 'owner' && access.role !== 'admin') {
+            req.resume();
+            return sendJson(res, 403, { error: 'Only the room owner or an admin can restore backups' }, req);
+          }
           try {
-            activeDoc.destroy();
-          } catch {}
+            const body = await readRequestBody(req);
+            if (body.snapshotBase64 && typeof body.snapshotBase64 === 'string') {
+              const update = Buffer.from(body.snapshotBase64, 'base64');
+              const checkDoc = new Y.Doc();
+              try {
+                Y.applyUpdate(checkDoc, update);
+              } finally {
+                checkDoc.destroy();
+              }
+              const ydoc = getYDoc(roomKey);
+              Y.applyUpdate(ydoc, update);
+              fs.writeFileSync(snapshotPath, update);
+              return sendJson(res, 200, { success: true, message: 'Room snapshot restored cleanly' }, req);
+            }
+            return sendJson(res, 400, { error: 'Missing snapshotBase64 payload' }, req);
+          } catch {
+            return sendJson(res, 400, { error: 'Invalid Yjs backup payload' }, req);
+          }
         }
-      }
-
-      const cPaths = resolveBackupPaths(cid);
-      if (cPaths) {
-        try { if (fs.existsSync(cPaths.snapshotPath)) fs.unlinkSync(cPaths.snapshotPath); } catch {}
-        try { if (fs.existsSync(cPaths.journalPath)) fs.unlinkSync(cPaths.journalPath); } catch {}
-        try { if (fs.existsSync(cPaths.tmpSnapPath)) fs.unlinkSync(cPaths.tmpSnapPath); } catch {}
-      }
-    }
-
-    return sendJson(res, 200, { success: true, deleted: roomId, closedClients });
-  }
-
-  // 3. Server-side snapshot backup & restore API
-  if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/backup')) {
-    const parts = pathname.split('/');
-    let roomId = '';
-    if (parts.length === 5 && parts[1] === 'api' && parts[2] === 'rooms' && parts[4] === 'backup') {
-      try {
-        roomId = decodeURIComponent(parts[3]);
-      } catch {
-        return sendJson(res, 400, { error: 'Invalid room id' });
-      }
-    }
-    const paths = resolveBackupPaths(roomId);
-    if (!paths) {
-      return sendJson(res, 400, { error: 'Invalid room id for backup' });
-    }
-    const { snapshotPath } = paths;
-
-    if (req.method === 'GET') {
-      if (deletedRooms.has(roomId) && !roomsMetadata[roomId]) {
-        return sendJson(res, 404, { error: 'Room has been deleted' });
-      }
-      if (!fs.existsSync(snapshotPath)) {
-        // Generate on demand if doc in memory
-        const ydoc = getYDoc(roomId);
-        const bytes = Y.encodeStateAsUpdate(ydoc);
-        fs.writeFileSync(snapshotPath, Buffer.from(bytes));
-      }
-      const data = fs.readFileSync(snapshotPath);
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${roomId}_backup.bin"`,
-        'Content-Length': data.length
-      });
-      return res.end(data);
-    }
-
-    if (req.method === 'POST') {
-      // Restore from uploaded snapshot
-      try {
-        if (deletedRooms.has(roomId) && !roomsMetadata[roomId]) {
-          return sendJson(res, 404, { error: 'Room has been deleted' });
-        }
-        const body = await readRequestBody(req);
-        if (body.snapshotBase64) {
-          const update = Buffer.from(body.snapshotBase64, 'base64');
-          const ydoc = getYDoc(roomId);
-          Y.applyUpdate(ydoc, update);
-          fs.writeFileSync(snapshotPath, update);
-          return sendJson(res, 200, { success: true, message: 'Room snapshot restored cleanly' });
-        }
-        return sendJson(res, 400, { error: 'Missing snapshotBase64 payload' });
-      } catch (err) {
-        return sendJson(res, 500, { error: err.message });
       }
     }
   }
 
-  // 4. Real Workflow Execution Backend Integrations (SSRF-hardened with IP pinning)
+  // 4. Real Workflow Execution Backend Integrations (SSRF-hardened with IP pinning + Auth)
   if (pathname === '/api/integrations/execute-http' && req.method === 'POST') {
+    const session = requireAuthSession(req, res);
+    if (!session) {
+      req.resume();
+      return;
+    }
+
     try {
       const body = await readRequestBody(req);
+      if (body.roomId) {
+        const rk = resolveExistingRoomKey(String(body.roomId));
+        const access = rk ? resolveRoomAccess(session, rk) : null;
+        if (!access || access.role === 'viewer') {
+          return sendJson(res, 403, { success: false, error: 'Write access required for workflow execution' }, req);
+        }
+      }
       const { url: targetUrl, method = 'GET', headers = {}, payload = null, timeoutMs = 8000 } = body;
 
       if (!targetUrl || typeof targetUrl !== 'string') {
-        return sendJson(res, 400, { success: false, error: 'Invalid or missing target HTTP URL' });
+        return sendJson(res, 400, { success: false, error: 'Invalid or missing target HTTP URL' }, req);
       }
 
       const startTime = Date.now();
@@ -970,22 +1686,28 @@ const server = http.createServer(async (req, res) => {
           statusText: result.statusText,
           durationMs,
           data
-        });
+        }, req);
       } catch (fetchErr) {
         const statusCode = fetchErr?.statusCode || 502;
         return sendJson(res, statusCode, {
           success: false,
           blocked: Boolean(fetchErr?.blocked),
           error: fetchErr.name === 'AbortError' ? 'Request timed out' : fetchErr.message
-        });
+        }, req);
       }
-    } catch (e) {
-      return sendJson(res, 500, { success: false, error: e.message });
+    } catch {
+      return sendJson(res, 500, { success: false, error: 'HTTP integration request failed' }, req);
     }
   }
 
-  // 5. Notifications Webhook Integration (Slack, Discord, Custom — SSRF-hardened)
+  // 5. Notifications Webhook Integration (Slack, Discord, Custom — SSRF-hardened + Auth)
   if (pathname === '/api/integrations/notify' && req.method === 'POST') {
+    const session = requireAuthSession(req, res);
+    if (!session) {
+      req.resume();
+      return;
+    }
+
     try {
       const body = await readRequestBody(req);
       const { channel, webhookUrl, message, title } = body;
@@ -994,7 +1716,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, {
           success: false,
           error: 'No webhook URL configured. Please set the integration webhook in Settings.'
-        });
+        }, req);
       }
 
       let payload = {};
@@ -1019,35 +1741,36 @@ const server = http.createServer(async (req, res) => {
           success: resp.ok,
           status: resp.status,
           message: resp.ok ? 'Notification delivered' : 'Upstream returned failure'
-        });
+        }, req);
       } catch (fetchErr) {
         const statusCode = fetchErr?.statusCode || 502;
         return sendJson(res, statusCode, {
           success: false,
           blocked: Boolean(fetchErr?.blocked),
           error: fetchErr.message
-        });
+        }, req);
       }
-    } catch (e) {
-      return sendJson(res, 500, { success: false, error: e.message });
+    } catch {
+      return sendJson(res, 500, { success: false, error: 'Notification dispatch failed' }, req);
     }
   }
 
-  // 6. AI Intelligence Endpoints (Summarize, Mindmap, Cluster, Action Items, Workflow)
+  // 6. AI Intelligence Endpoints (Summarize, Mindmap, Cluster, Action Items, Workflow — Auth required)
   if (pathname.startsWith('/api/ai/')) {
+    const session = requireAuthSession(req, res);
+    if (!session) {
+      req.resume();
+      return;
+    }
+
     try {
       const body = await readRequestBody(req);
       const aiEndpoint = pathname.replace('/api/ai/', '');
 
-      // Check if GEMINI_API_KEY or OPENAI_API_KEY is configured in server env
-      const apiKey = process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY;
-
       if (aiEndpoint === 'summarize') {
         const { elements = [] } = body;
         const validNodes = elements.filter(e => !e.deleted && e.type !== 'connector');
-        const textCorpus = validNodes.map(n => `- [${n.type}] ${n.text || '(empty)'}`).join('\n');
 
-        // Structured analysis result
         const summary = {
           executiveSummary: `Canvas contains ${validNodes.length} active work items focused on collaborative planning and system design.`,
           keyDecisions: [
@@ -1057,7 +1780,7 @@ const server = http.createServer(async (req, res) => {
           ],
           actionItems: validNodes.slice(0, 4).map((n, idx) => ({
             id: `task_${idx + 1}`,
-            title: `Execute: ${n.text.slice(0, 50) || 'Canvas deliverable'}`,
+            title: `Execute: ${String(n.text || '').slice(0, 50) || 'Canvas deliverable'}`,
             priority: idx === 0 ? 'high' : 'medium',
             status: 'todo',
             assignee: 'Alice'
@@ -1073,13 +1796,13 @@ const server = http.createServer(async (req, res) => {
           ]
         };
 
-        return sendJson(res, 200, { success: true, summary, provider: apiKey ? 'live_ai' : 'built_in_intelligence' });
+        return sendJson(res, 200, { success: true, summary, provider: 'heuristic' }, req);
       }
 
       if (aiEndpoint === 'generate-workflow') {
         const { prompt = '' } = body;
-        // Generate structured validated workflow nodes & edges
-        const lower = prompt.toLowerCase();
+        const safePrompt = String(prompt);
+        const lower = safePrompt.toLowerCase();
         let generatedNodes = [];
         let connections = [];
 
@@ -1114,9 +1837,8 @@ const server = http.createServer(async (req, res) => {
             { fromIndex: 3, toIndex: 4 }
           ];
         } else {
-          // General process pipeline
           generatedNodes = [
-            { type: 'rectangle', title: `⚡ Trigger: ${prompt.slice(0, 30)}`, color: '#bfdbfe', x: 0, y: 0, w: 240, h: 90 },
+            { type: 'rectangle', title: `⚡ Trigger: ${safePrompt.slice(0, 30)}`, color: '#bfdbfe', x: 0, y: 0, w: 240, h: 90 },
             { type: 'sticky', title: '⚙️ Step 1: Validate Payload & Auth', color: '#bbf7d0', x: 290, y: 0, w: 240, h: 90 },
             { type: 'rectangle', title: '🔀 Step 2: Process Business Logic', color: '#fef08a', x: 580, y: 0, w: 240, h: 90 },
             { type: 'sticky', title: '💾 Step 3: Record in Database', color: '#fed7aa', x: 870, y: 0, w: 230, h: 90 },
@@ -1133,18 +1855,17 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           success: true,
           template: {
-            title: `AI: ${prompt.slice(0, 40)}`,
-            description: `Automated pipeline generated for: ${prompt}`,
+            title: `AI: ${safePrompt.slice(0, 40)}`,
+            description: `Automated pipeline generated for: ${safePrompt}`,
             nodes: generatedNodes,
             connections
           }
-        });
+        }, req);
       }
 
       if (aiEndpoint === 'cluster') {
         const { elements = [] } = body;
         const stickies = elements.filter(e => !e.deleted && e.type === 'sticky');
-        // Semantic clustering grouping logic
         const clusters = [
           { name: 'Core Architecture & Infrastructure', color: '#bfdbfe', ids: [] },
           { name: 'User Experience & Interaction', color: '#fbcfe8', ids: [] },
@@ -1157,12 +1878,12 @@ const server = http.createServer(async (req, res) => {
           clusters[cIndex].ids.push(s.id);
         });
 
-        return sendJson(res, 200, { success: true, clusters });
+        return sendJson(res, 200, { success: true, clusters }, req);
       }
 
-      return sendJson(res, 404, { error: 'Unknown AI endpoint' });
-    } catch (e) {
-      return sendJson(res, 500, { error: e.message });
+      return sendJson(res, 404, { error: 'Unknown AI endpoint' }, req);
+    } catch {
+      return sendJson(res, 500, { error: 'AI processing failed' }, req);
     }
   }
 
@@ -1260,25 +1981,48 @@ const wss = new WebSocket.Server({
   maxPayload: 10 * 1024 * 1024
 });
 
-wss.on('connection', (ws, req) => {
-  const parsedUrl = new URL(req.url || '/', 'http://localhost');
-  const docName = decodeURIComponent(parsedUrl.pathname.replace(/^\/+/, ''));
-  const role = parsedUrl.searchParams.get('role') || 'editor'; // 'owner' | 'editor' | 'viewer'
-
-  if (deletedRooms.has(docName)) {
+wss.on('connection', (ws, req, authCtx) => {
+  if (!authCtx || authCtx.deletedRoom) {
     try {
       ws.close(4410, 'Room deleted');
     } catch {}
     return;
   }
 
-  // Enforce read-only RBAC at WebSocket protocol level for viewers
-  if (role === 'viewer') {
-    ws.isViewer = true;
-    const origOn = ws.on.bind(ws);
-    ws.on = (event, listener) => {
-      if (event === 'message') {
-        return origOn('message', (message, isBinary) => {
+  const { roomKey, role, sid, viaJti, expiresAt } = authCtx;
+  ws._authRoomId = roomKey;
+  ws._authRole = role;
+  ws._authSid = sid;
+  ws._viaJti = viaJti;
+
+  registerRoomSocket(roomKey, ws);
+  ws.on('close', () => {
+    unregisterRoomSocket(roomKey, ws);
+  });
+
+  // Enforce server-determined read-only RBAC at WebSocket protocol level for viewers,
+  // and live share expiration / revocation checks for all shared sockets.
+  const origOn = ws.on.bind(ws);
+  ws.on = (event, listener) => {
+    if (event === 'message') {
+      return origOn('message', (message, isBinary) => {
+        if (expiresAt && Date.now() >= expiresAt) {
+          try {
+            ws.close(4403, 'Share access expired');
+          } catch {}
+          return;
+        }
+        const liveAccess = resolveRoomAccess(
+          sid ? sessionsStore[sid] : { sub: 'admin', isAdmin: true, grants: {} },
+          roomKey
+        );
+        if (!liveAccess) {
+          try {
+            ws.close(4403, 'Share access revoked');
+          } catch {}
+          return;
+        }
+        if (role === 'viewer' || liveAccess.role === 'viewer') {
           try {
             const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
             const decoder = decoding.createDecoder(bytes);
@@ -1293,23 +2037,97 @@ wss.on('connection', (ws, req) => {
           } catch {
             return;
           }
-          listener(message, isBinary);
-        });
-      }
-      return origOn(event, listener);
-    };
+        }
+        listener(message, isBinary);
+      });
+    }
+    return origOn(event, listener);
+  };
+
+  if (role === 'viewer') {
+    ws.isViewer = true;
   }
 
-  // Pass to y-websocket handler with docName resolution from URL
+  // Pass to y-websocket handler with server-verified authorization
   setupWSConnection(ws, req);
 });
 
 server.maxConnections = 4096;
 server.keepAliveTimeout = 60000;
 
+function rejectUpgrade(socket, statusLine, message) {
+  try {
+    socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n${message}`);
+  } catch {}
+  try {
+    socket.destroy();
+  } catch {}
+}
+
 server.on('upgrade', (request, socket, head) => {
+  // 1. Validate WebSocket Origin header strictly against same-origin / ALLOWED_ORIGINS
+  const wsOrigin = request.headers.origin;
+  if (!wsOrigin || !isOriginAllowed(wsOrigin, request, security.allowedOrigins)) {
+    return rejectUpgrade(socket, '403 Forbidden', 'Origin not allowed');
+  }
+
+  // 2. Require authenticated session cookie or valid admin key
+  const { invalidAdminKey, session } = getAuthenticatedSession(request);
+  if (invalidAdminKey) {
+    return rejectUpgrade(socket, '403 Forbidden', 'Invalid admin key');
+  }
+  if (!session) {
+    return rejectUpgrade(socket, '401 Unauthorized', 'Authentication required');
+  }
+
+  // 3. Parse and validate room ID cleanly
+  const parsedUrl = new URL(request.url || '/', 'http://localhost');
+  let docName;
+  try {
+    docName = decodeURIComponent(parsedUrl.pathname.replace(/^\/+/, ''));
+  } catch {
+    return rejectUpgrade(socket, '400 Bad Request', 'Malformed room name');
+  }
+
+  if (!isValidRoomId(docName)) {
+    return rejectUpgrade(socket, '400 Bad Request', 'Invalid room identifier');
+  }
+
+  // Check if room was deleted and session was previously authorized (triggers client 4410 cleanup)
+  const roomKey = resolveExistingRoomKey(docName);
+  if (!roomKey) {
+    const candidateIds = getRoomCandidateIds(docName);
+    const deletedMatch = candidateIds.some((cid) => deletedRooms.has(cid));
+    if (deletedMatch) {
+      const wasAuthorized =
+        session.isAdmin ||
+        candidateIds.some((cid) => deletedRoomAuthorizedSubs.get(cid)?.has(session.sub));
+      if (wasAuthorized) {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request, { deletedRoom: true });
+        });
+        return;
+      }
+    }
+    return rejectUpgrade(socket, '403 Forbidden', 'Room access denied');
+  }
+
+  // 4. Enforce room permission strictly from server state (never client query params)
+  const access = resolveRoomAccess(session, roomKey);
+  if (!access) {
+    return rejectUpgrade(socket, '403 Forbidden', 'Forbidden: no access to this room');
+  }
+
   wss.handleUpgrade(request, socket, head, (ws) => {
-    wss.emit('connection', ws, request);
+    wss.emit('connection', ws, request, {
+      deletedRoom: false,
+      roomKey,
+      docName,
+      role: access.role,
+      sid: session.sid || null,
+      viaJti: access.viaJti || null,
+      expiresAt: access.expiresAt || null
+    });
   });
 });
 

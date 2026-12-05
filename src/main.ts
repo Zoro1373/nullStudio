@@ -9,7 +9,18 @@ import { CanvasEngine } from './canvas/controller';
 import { CollaborativeToolbar } from './components/toolbar';
 import { PropertyInspector } from './components/propertyInspector';
 import { StudioRail, type UploadedMediaAsset } from './components/studioRail';
-import { showAlert } from './components/studioModal';
+import { showAlert, showPrompt } from './components/studioModal';
+import {
+  ensureAuthSession,
+  exchangeShareToken,
+  stripShareParamsFromAddressBar,
+  fetchRoomAccess,
+  createRoomShareLink,
+  listRoomShareLinks,
+  revokeRoomShareLink,
+  type ServerRoomRole
+} from './utils/authClient';
+import { escapeHtml } from './utils/sanitize';
 import { TelemetryHUD } from './components/telemetry';
 import { SyncDebuggerDrawer } from './components/syncDebugger';
 import { WorkflowEngine } from './workflow/engine';
@@ -61,6 +72,8 @@ class CollaborativeCanvasApp {
   private deferredPwaPrompt: any = null;
   private canvasInitialized = false;
   private currentRoomId: string | null = null;
+  private currentServerRole: ServerRoomRole = 'editor';
+  private canvasSessionSeq = 0;
   private pendingTemplateKey: string | undefined = undefined;
   private landingPage: LandingPage | null = null;
   private dashboardView: DashboardView | null = null;
@@ -86,6 +99,7 @@ class CollaborativeCanvasApp {
   constructor() {
     this.workflowEngine = new WorkflowEngine();
     initTheme();
+    void ensureAuthSession();
     this.workflowGenerator = new WorkflowGenerator();
     this.setupPwaInstall();
 
@@ -175,8 +189,10 @@ class CollaborativeCanvasApp {
     const tpl = TEMPLATES_GALLERY[tplKey];
     const title = tpl?.title || `Template Board (${tplKey})`;
     try {
+      await ensureAuthSession();
       const res = await fetch('/api/rooms', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: title,
@@ -259,6 +275,7 @@ class CollaborativeCanvasApp {
 
     this.canvasInitialized = false;
     this.currentRoomId = null;
+    this.currentServerRole = 'editor';
   }
 
   private showView(view: 'landing' | 'dashboard' | 'canvas', roomId?: string, templateKey?: string): void {
@@ -327,9 +344,9 @@ class CollaborativeCanvasApp {
 
       this.pendingTemplateKey = templateKey;
       if (!this.canvasInitialized) {
-        this.canvasInitialized = true;
         this.currentRoomId = targetRoom;
-        this.initPrimaryClient(targetRoom);
+        const seq = ++this.canvasSessionSeq;
+        void this.bootstrapAndInitCanvas(targetRoom, seq);
         this.setupGlobalShortcuts();
       } else if (templateKey && this.primaryApp) {
         placeTemplate(templateKey, this.primaryApp.store, { x: 0, y: 0 });
@@ -337,6 +354,74 @@ class CollaborativeCanvasApp {
         this.pendingTemplateKey = undefined;
       }
     }
+  }
+
+  private async bootstrapAndInitCanvas(targetRoom: string, seq: number): Promise<void> {
+    await ensureAuthSession();
+    if (this.canvasSessionSeq !== seq) return;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const rawShareToken = urlParams.get('share') || urlParams.get('token');
+    let exchangeError: string | undefined;
+
+    if (rawShareToken) {
+      const exchanged = await exchangeShareToken(rawShareToken, targetRoom);
+      stripShareParamsFromAddressBar();
+      if (!exchanged.ok) {
+        exchangeError = exchanged.error || 'Share token rejected';
+      }
+    } else {
+      stripShareParamsFromAddressBar();
+    }
+
+    if (this.canvasSessionSeq !== seq) return;
+
+    let accessRes = await fetchRoomAccess(targetRoom);
+    if (!accessRes.ok) {
+      const promptMsg = exchangeError
+        ? `${exchangeError}.\n\nPaste another share link/token to access "${targetRoom}", or cancel to return to the Dashboard:`
+        : `You do not currently have permission to open "${targetRoom}" (${accessRes.error || 'Access required'}).\n\nPaste a valid share link/token or cancel to go back:`;
+      const entered = await showPrompt({
+        title: 'Room Access Required',
+        message: promptMsg,
+        placeholder: 'https://.../room=...&share=... or raw token',
+        confirmLabel: 'Unlock Room',
+        cancelLabel: 'Back to Dashboard'
+      });
+      if (this.canvasSessionSeq !== seq) return;
+      if (entered && entered.trim()) {
+        const retry = await exchangeShareToken(entered.trim(), targetRoom);
+        if (retry.ok) {
+          accessRes = await fetchRoomAccess(targetRoom);
+        } else {
+          await showAlert({
+            title: 'Access Denied',
+            message: retry.error || 'Invalid, expired, or wrong-room share token.',
+            tone: 'danger',
+            confirmLabel: 'Back to Dashboard'
+          });
+          this.currentRoomId = null;
+          this.showView('dashboard');
+          return;
+        }
+      } else {
+        this.currentRoomId = null;
+        this.showView('dashboard');
+        return;
+      }
+    }
+
+    if (!accessRes.ok || !accessRes.room || this.canvasSessionSeq !== seq) {
+      if (!accessRes.ok) {
+        this.currentRoomId = null;
+        this.showView('dashboard');
+      }
+      return;
+    }
+
+    this.canvasInitialized = true;
+    this.currentServerRole = accessRes.room.myRole;
+    this.initPrimaryClient(accessRes.room.id, accessRes.room.name, accessRes.room.myRole);
   }
 
   private syncMergedPeers(target: 'primary' | 'secondary'): void {
@@ -376,7 +461,7 @@ class CollaborativeCanvasApp {
     });
   }
 
-  private initPrimaryClient(explicitRoom?: string): void {
+  private initPrimaryClient(explicitRoom?: string, resolvedRoomTitle?: string, serverRole: ServerRoomRole = 'editor'): void {
     const mainContainer = document.getElementById('primaryCanvasContainer')!;
     const toolbarContainer = document.getElementById('primaryToolbarContainer')!;
     const hudContainer = document.getElementById('primaryHudContainer')!;
@@ -390,7 +475,8 @@ class CollaborativeCanvasApp {
 
     const idNameEl = document.querySelector('#primaryClientPanel .client-identity-tag .user-name');
     const idAvatarEl = document.querySelector('#primaryClientPanel .client-identity-tag .user-avatar');
-    if (idNameEl) idNameEl.textContent = userNameParam;
+    const roleSuffix = serverRole === 'viewer' ? ' (Viewer)' : '';
+    if (idNameEl) idNameEl.textContent = `${userNameParam}${roleSuffix}`;
     if (idAvatarEl) idAvatarEl.textContent = (userNameParam[0] || 'A').toUpperCase();
 
     const store = new CRDTStore({
@@ -405,6 +491,17 @@ class CollaborativeCanvasApp {
         await showAlert({
           title: 'Board Deleted',
           message: 'This board was deleted in another session. Local offline cache has been cleared.',
+          tone: 'danger',
+          confirmLabel: 'Back to Dashboard'
+        });
+        this.showView('dashboard');
+      },
+      onAccessRevoked: async (_room, reason) => {
+        if (!this.canvasInitialized) return;
+        this.teardownCanvasSession();
+        await showAlert({
+          title: 'Room Access Revoked',
+          message: reason || 'Your access to this shared board was revoked or expired.',
           tone: 'danger',
           confirmLabel: 'Back to Dashboard'
         });
@@ -716,10 +813,7 @@ class CollaborativeCanvasApp {
         input.click();
       },
       onShare: () => {
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(window.location.href);
-          this.showToast('Shareable room URL copied to clipboard!', 'success');
-        }
+        void this.openShareManagerModal(roomParam);
       },
       onToggleTheme: () => {
         const next = toggleTheme();
@@ -905,12 +999,15 @@ class CollaborativeCanvasApp {
 
     toolbar.setLocalUser(userNameParam, '#3b82f6');
     toolbar.setZoom(engine.getCamera().zoom);
-    toolbar.setBoardTitle(roomParam);
+    toolbar.setBoardTitle(resolvedRoomTitle || roomParam);
+    if (serverRole === 'viewer') {
+      this.showToast('Connected as Read-Only Viewer (edits rejected by server)', 'info');
+    }
 
-    fetch('/api/rooms')
+    fetch(`/api/rooms/${encodeURIComponent(roomParam)}`, { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        const roomMeta = data?.rooms?.[roomParam];
+        const roomMeta = data?.room;
         if (roomMeta?.name && this.primaryApp?.toolbar === toolbar) {
           toolbar.setBoardTitle(roomMeta.name);
         }
@@ -1623,6 +1720,142 @@ class CollaborativeCanvasApp {
       return this.secondaryApp;
     }
     return this.primaryApp;
+  }
+
+  private async openShareManagerModal(roomId: string): Promise<void> {
+    if (this.currentServerRole !== 'owner' && this.currentServerRole !== 'admin') {
+      await showAlert({
+        title: `Shared Access (${this.currentServerRole.toUpperCase()})`,
+        message: 'Only the room owner or an administrator can create or revoke share links.',
+        tone: 'info',
+        confirmLabel: 'OK'
+      });
+      return;
+    }
+
+    const existingBackdrop = document.getElementById('roomShareModalBackdrop');
+    existingBackdrop?.remove();
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'roomShareModalBackdrop';
+    backdrop.className = 'studio-modal-backdrop open';
+    backdrop.setAttribute('role', 'presentation');
+
+    const dialog = document.createElement('div');
+    dialog.className = 'studio-modal';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', 'Share Board Access');
+
+    dialog.innerHTML = `
+      <div class="studio-modal-header">
+        <h3 class="studio-modal-title">Share Board &amp; Permissions</h3>
+        <button type="button" id="shareModalCloseBtn" class="studio-modal-close" aria-label="Close share dialog">&times;</button>
+      </div>
+      <div class="studio-modal-body">
+        <p class="studio-modal-message">Links are cryptographically scoped to this room, expire automatically, and can be revoked anytime.</p>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select id="shareRoleSelect" class="studio-modal-input" aria-label="Share role">
+            <option value="editor">Editor (Can edit &amp; sync)</option>
+            <option value="viewer">Viewer (Read-only enforced)</option>
+          </select>
+          <select id="shareTtlSelect" class="studio-modal-input" aria-label="Expiration">
+            <option value="3600">1 hour</option>
+            <option value="86400" selected>24 hours</option>
+            <option value="604800">7 days</option>
+          </select>
+        </div>
+        <button type="button" id="shareCreateBtn" class="studio-modal-btn studio-modal-btn-primary">Create &amp; Copy Share Link</button>
+        <div id="shareCreatedBox" style="display:none;font-size:0.75rem;word-break:break-all;padding:8px;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-app);"></div>
+        <div style="font-size:0.76rem;font-weight:600;color:var(--text-secondary);margin-top:4px;">Issued Share Links</div>
+        <div id="shareLinksList" style="max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
+          <span style="font-size:0.75rem;color:var(--text-muted);">Loading links...</span>
+        </div>
+      </div>
+      <div class="studio-modal-footer">
+        <button type="button" id="shareDoneBtn" class="studio-modal-btn studio-modal-btn-secondary">Done</button>
+      </div>
+    `;
+
+    backdrop.appendChild(dialog);
+    document.body.appendChild(backdrop);
+
+    const closeModal = () => backdrop.remove();
+    dialog.querySelector('#shareModalCloseBtn')?.addEventListener('click', closeModal);
+    dialog.querySelector('#shareDoneBtn')?.addEventListener('click', closeModal);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+
+    const renderShares = async () => {
+      const listEl = dialog.querySelector('#shareLinksList');
+      if (!listEl) return;
+      const shares = await listRoomShareLinks(roomId);
+      if (shares.length === 0) {
+        listEl.innerHTML = '<span style="font-size:0.75rem;color:var(--text-muted);">No share links issued yet.</span>';
+        return;
+      }
+      listEl.innerHTML = shares
+        .map((s) => {
+          const expired = Date.now() >= s.expiresAt;
+          const status = s.revoked ? 'Revoked' : expired ? 'Expired' : 'Active';
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-app);font-size:0.74rem;">
+              <div>
+                <strong>${escapeHtml(s.role.toUpperCase())}</strong> • ${escapeHtml(status)}
+                <div style="font-size:0.68rem;color:var(--text-muted);">Exp: ${escapeHtml(new Date(s.expiresAt).toLocaleString())}</div>
+              </div>
+              ${
+                !s.revoked
+                  ? `<button type="button" class="studio-modal-btn studio-modal-btn-danger share-revoke-btn" data-jti="${escapeHtml(s.jti)}" style="padding:4px 8px;font-size:0.7rem;">Revoke</button>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      listEl.querySelectorAll('.share-revoke-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const jti = btn.getAttribute('data-jti');
+          if (!jti) return;
+          const res = await revokeRoomShareLink(roomId, jti);
+          if (res.ok) {
+            this.showToast('Share link revoked and active peers disconnected', 'info');
+            await renderShares();
+          } else {
+            this.showToast(res.error || 'Failed to revoke link', 'danger');
+          }
+        });
+      });
+    };
+
+    dialog.querySelector('#shareCreateBtn')?.addEventListener('click', async () => {
+      const roleSel = dialog.querySelector<HTMLSelectElement>('#shareRoleSelect');
+      const ttlSel = dialog.querySelector<HTMLSelectElement>('#shareTtlSelect');
+      const role = roleSel?.value === 'viewer' ? 'viewer' : 'editor';
+      const ttl = Number(ttlSel?.value) || 86400;
+      const created = await createRoomShareLink(roomId, role, ttl);
+      if (!created.ok || !created.token) {
+        this.showToast(created.error || 'Could not create share link', 'danger');
+        return;
+      }
+      const shareUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}&share=${encodeURIComponent(created.token)}`;
+      const box = dialog.querySelector<HTMLElement>('#shareCreatedBox');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent = shareUrl;
+      }
+      try {
+        await navigator.clipboard?.writeText(shareUrl);
+        this.showToast(`Copied ${role} share link to clipboard!`, 'success');
+      } catch {
+        this.showToast(`Created ${role} share link`, 'success');
+      }
+      await renderShares();
+    });
+
+    await renderShares();
   }
 
   private setupGlobalShortcuts(): void {

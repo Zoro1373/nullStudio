@@ -2,7 +2,8 @@ import { TEMPLATES_GALLERY } from '../templates/gallery';
 import { escapeHtml } from '../utils/sanitize';
 import { getTheme, toggleTheme } from '../utils/theme';
 import { initCardHoverEffects } from '../utils/motion';
-import { showAlert, showConfirm } from './studioModal';
+import { showAlert, showConfirm, showPrompt } from './studioModal';
+import { ensureAuthSession, unlockAdminSession } from '../utils/authClient';
 import {
   TiltedGridCarousel,
   buildBoardPreviewSvg,
@@ -109,18 +110,16 @@ export class DashboardView {
 
   private mapRoomRecord(rawId: string, r: any): BoardRecord {
     const id = String(r?.id || rawId || '').trim();
-    const owner = String(r?.owner || 'Alice');
+    const owner = String(r?.owner || 'Workspace Owner');
     const createdAtMs = Number(r?.createdAt) || 0;
     const updatedAtMs = Number(r?.updatedAt) || createdAtMs;
-    const permissions = r?.permissions && typeof r.permissions === 'object' ? r.permissions : {};
-    const permKeys = Object.keys(permissions);
     const activePeers = Number(r?.activePeers) || 0;
-    const currentUser = this.getUserName();
-
+    const serverRole = String(r?.myRole || 'viewer');
     const isShared =
+      serverRole === 'editor' ||
+      serverRole === 'viewer' ||
       activePeers > 1 ||
-      permKeys.length > 1 ||
-      (owner && owner !== currentUser && !owner.startsWith('Alice'));
+      Number(r?.activeShareCount || 0) > 0;
 
     return {
       id,
@@ -132,7 +131,7 @@ export class DashboardView {
       updatedAt: formatRelativeTimestamp(updatedAtMs || createdAtMs),
       shared: isShared,
       activePeers,
-      role: String(permissions[currentUser] || (owner === currentUser ? 'owner' : 'editor'))
+      role: serverRole
     };
   }
 
@@ -142,7 +141,8 @@ export class DashboardView {
     this.render();
 
     try {
-      const res = await fetch('/api/rooms');
+      await ensureAuthSession();
+      const res = await fetch('/api/rooms', { credentials: 'same-origin' });
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
       }
@@ -171,8 +171,10 @@ export class DashboardView {
     this.render();
 
     try {
+      await ensureAuthSession();
       const res = await fetch('/api/rooms', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name,
@@ -256,7 +258,10 @@ export class DashboardView {
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/rooms/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin'
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data?.error || `HTTP ${res.status}`);
@@ -520,6 +525,13 @@ export class DashboardView {
             </div>
             <button id="dashSettingsThemeBtn" class="dash-ghost-pill">Switch to ${isDark ? 'light' : 'dark'}</button>
           </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <div>
+              <div style="font-size:0.88rem;font-weight:600;">Admin Access</div>
+              <div style="font-size:0.76rem;color:var(--dash-text-muted);">Unlock legacy ownerless rooms with ADMIN_KEY</div>
+            </div>
+            <button id="dashAdminUnlockBtn" class="dash-ghost-pill">Unlock Admin</button>
+          </div>
           <div>
             <button id="dashSaveSettingsBtn" class="dash-primary-pill">Save settings</button>
           </div>
@@ -632,17 +644,22 @@ export class DashboardView {
               ${filtered
                 .map((b, idx) => {
                   const preview = this.getBoardPreview(b, idx);
+                  const canDelete = b.role === 'owner' || b.role === 'admin';
                   return `
                     <div class="board-card dash-open-board-btn" data-board="${escapeHtml(b.id)}">
-                      <button class="board-delete-btn dash-delete-board-btn" data-board="${escapeHtml(b.id)}" title="Delete board" aria-label="Delete ${escapeHtml(b.name)}">
-                        ${DASH_ICONS.trash}
-                      </button>
+                      ${
+                        canDelete
+                          ? `<button class="board-delete-btn dash-delete-board-btn" data-board="${escapeHtml(b.id)}" title="Delete board" aria-label="Delete ${escapeHtml(b.name)}">
+                              ${DASH_ICONS.trash}
+                            </button>`
+                          : ''
+                      }
                       <div class="board-thumb"><img src="${preview}" alt="${escapeHtml(b.name)}" /></div>
                       <div>
                         <div style="font-weight:600;font-size:0.95rem;">${escapeHtml(b.name)}</div>
                         <div class="board-meta" style="margin-top:6px;">
                           <span>${escapeHtml(b.updatedAt)}</span>
-                          <span>${b.shared ? 'Shared' : 'Private'}${b.activePeers > 0 ? ` • ${b.activePeers} live` : ''}</span>
+                          <span>${escapeHtml(b.role.toUpperCase())} • ${b.shared ? 'Shared' : 'Private'}${b.activePeers > 0 ? ` • ${b.activePeers} live` : ''}</span>
                         </div>
                       </div>
                     </div>
@@ -824,6 +841,31 @@ export class DashboardView {
     document.getElementById('dashSettingsThemeBtn')?.addEventListener('click', () => {
       toggleTheme();
       this.render();
+    });
+
+    document.getElementById('dashAdminUnlockBtn')?.addEventListener('click', async () => {
+      const key = await showPrompt({
+        title: 'Admin Key Unlock',
+        message: 'Enter the server ADMIN_KEY to access and manage ownerless legacy rooms:',
+        placeholder: 'ADMIN_KEY',
+        confirmLabel: 'Unlock'
+      });
+      if (!key) return;
+      const outcome = await unlockAdminSession(key);
+      if (outcome.ok) {
+        await showAlert({
+          title: 'Admin Session Active',
+          message: 'Your HttpOnly session now has admin permissions to view and share legacy rooms.',
+          tone: 'info'
+        });
+        await this.loadBoards();
+      } else {
+        await showAlert({
+          title: 'Admin Unlock Failed',
+          message: outcome.error || 'Invalid admin key.',
+          tone: 'danger'
+        });
+      }
     });
 
     document.getElementById('dashSaveSettingsBtn')?.addEventListener('click', () => {

@@ -1,4 +1,7 @@
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const assert = require('assert');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
@@ -174,8 +177,17 @@ assert(p95FrameMs < 16.67, `P95 frame time (${p95FrameMs.toFixed(2)}ms) must sta
 async function runServerConcurrencyTest() {
   console.log('\n▶ PART 2: Real Server 1,000-Connection WebSocket & RBAC Test');
 
+  const tempData = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-1000-'));
+  const origin = `http://localhost:${TEST_PORT}`;
+
   const serverProc = spawn(process.execPath, ['server.js'], {
-    env: { ...process.env, PORT: String(TEST_PORT) },
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      SESSION_SECRET: 'benchmark-strong-session-secret-0123456789abcdef',
+      DATA_ROOT: path.join(tempData, 'data'),
+      UPLOADS_DIR: path.join(tempData, 'uploads')
+    },
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -187,15 +199,26 @@ async function runServerConcurrencyTest() {
         resolve();
       }
     });
-    serverProc.stderr.on('data', (chunk) => {
+    serverProc.stderr.on('data', () => {
       // ignore warnings
     });
   });
 
+  const getSessionCookie = async () => {
+    const r = await fetch(`${origin}/api/auth/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: '{}'
+    });
+    assert.ok(r.ok);
+    const setCookies = r.headers.getSetCookie ? r.headers.getSetCookie() : [r.headers.get('set-cookie')];
+    return setCookies.map((c) => String(c).split(';')[0]).join('; ');
+  };
+
   try {
     // 1. Verify /api/health
     const health = await new Promise((resolve, reject) => {
-      http.get(`http://localhost:${TEST_PORT}/api/health`, (res) => {
+      http.get(`${origin}/api/health`, (res) => {
         let data = '';
         res.on('data', (c) => (data += c));
         res.on('end', () => resolve(JSON.parse(data)));
@@ -204,9 +227,39 @@ async function runServerConcurrencyTest() {
     assert.strictEqual(health.status, 'ok');
     console.log(`  ✓ Server health OK on port ${TEST_PORT}`);
 
-    // 2. Verify Viewer RBAC blocks mutations at protocol level
-    const editorWs = new WebSocket(`ws://localhost:${TEST_PORT}/rbac-test-room?role=editor`);
-    const viewerWs = new WebSocket(`ws://localhost:${TEST_PORT}/rbac-test-room?role=viewer`);
+    // 2. Authenticate owner & viewer sessions, mint server-enforced viewer share token
+    const ownerCookie = await getSessionCookie();
+    const viewerCookie = await getSessionCookie();
+
+    const createRbac = await fetch(`${origin}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie, Origin: origin },
+      body: JSON.stringify({ roomId: 'rbac-test-room', name: 'RBAC Room' })
+    });
+    assert.strictEqual(createRbac.status, 201);
+
+    const mintViewer = await fetch(`${origin}/api/rooms/rbac-test-room/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie, Origin: origin },
+      body: JSON.stringify({ role: 'viewer', ttlSeconds: 3600 })
+    });
+    assert.strictEqual(mintViewer.status, 201);
+    const { token: viewerToken } = await mintViewer.json();
+
+    const exViewer = await fetch(`${origin}/api/auth/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: viewerCookie, Origin: origin },
+      body: JSON.stringify({ token: viewerToken, roomId: 'rbac-test-room' })
+    });
+    assert.strictEqual(exViewer.status, 200);
+
+    // Connect editor and viewer (viewer intentionally passes spoofed ?role=editor to prove server ignores it)
+    const editorWs = new WebSocket(`ws://localhost:${TEST_PORT}/rbac-test-room`, {
+      headers: { Cookie: ownerCookie, Origin: origin }
+    });
+    const viewerWs = new WebSocket(`ws://localhost:${TEST_PORT}/rbac-test-room?role=editor`, {
+      headers: { Cookie: viewerCookie, Origin: origin }
+    });
 
     await Promise.all([
       new Promise((res) => editorWs.on('open', res)),
@@ -236,8 +289,15 @@ async function runServerConcurrencyTest() {
     editorWs.close();
     viewerWs.close();
 
-    // 3. Connect 1,000 real concurrent WebSocket clients in waves
-    const roomUrl = `ws://localhost:${TEST_PORT}/stress-1000-room?role=editor`;
+    // 3. Create stress-1000-room & connect 1,000 authenticated WebSocket clients in waves
+    const createStress = await fetch(`${origin}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie, Origin: origin },
+      body: JSON.stringify({ roomId: 'stress-1000-room', name: 'Stress 1000 Room' })
+    });
+    assert.strictEqual(createStress.status, 201);
+
+    const roomUrl = `ws://localhost:${TEST_PORT}/stress-1000-room`;
     const conns = [];
     const connectStart = performance.now();
 
@@ -247,7 +307,9 @@ async function runServerConcurrencyTest() {
       for (let i = 0; i < batchSize; i++) {
         batchPromises.push(
           new Promise((resolve, reject) => {
-            const ws = new WebSocket(roomUrl);
+            const ws = new WebSocket(roomUrl, {
+              headers: { Cookie: ownerCookie, Origin: origin }
+            });
             ws.binaryType = 'arraybuffer';
             ws.once('open', () => {
               conns.push(ws);
@@ -297,6 +359,7 @@ async function runServerConcurrencyTest() {
     await new Promise((r) => setTimeout(r, 200));
   } finally {
     serverProc.kill();
+    try { fs.rmSync(tempData, { recursive: true, force: true }); } catch {}
   }
 }
 
