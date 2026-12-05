@@ -1,7 +1,29 @@
 import { SpatialGrid } from './spatialIndex';
 import { GpuStage } from './gpuStage';
 import { getTheme, onThemeChange } from '../utils/theme';
-import { sanitizeImageUrl } from '../utils/sanitize';
+import {
+  hitTestElements,
+  hitTestResizeHandles,
+  isConnectorInViewport,
+  type ResizeHandleType
+} from './hitTesting';
+import {
+  drawCanvasElementOverlay,
+  drawConflictBadgeOverlay,
+  drawConnectorOverlay,
+  drawCursorsOverlay,
+  drawDotGridOverlay,
+  drawFlashHighlightOverlay,
+  drawFrameOverlay,
+  drawMarqueeBoxOverlay,
+  drawMinimapOverlay,
+  drawSelectionGizmoOverlay,
+  drawSmartGuidesOverlay,
+  type Canvas2DRenderContext,
+  type DotPatternState,
+  type MinimapCacheState,
+  type SmartGuide
+} from './renderer2d';
 import type {
   CanvasController,
   CanvasElement,
@@ -27,15 +49,10 @@ export interface CanvasCallbacks {
   onFileDrop?: (file: File, worldX: number, worldY: number) => void;
 }
 
-type ResizeHandleType = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rot';
-
-interface SmartGuide {
-  type: 'x' | 'y';
-  pos: number;
-  start: number;
-  end: number;
-}
-
+/**
+ * Hybrid WebGL (`GpuStage`) + Canvas 2D interactive canvas engine managing camera,
+ * spatial culling, selection gizmos, pointer gestures, and frame scheduling.
+ */
 export class CanvasEngine implements CanvasController {
   private container: HTMLElement | null = null;
   private canvas: HTMLCanvasElement;
@@ -73,14 +90,11 @@ export class CanvasEngine implements CanvasController {
   private frameCount = 0;
 
   // Offscreen caches for dot grid, minimap, text layout, and peer label widths
-  private dotPatternCanvas: HTMLCanvasElement | null = null;
-  private dotPattern: CanvasPattern | null = null;
-  private dotPatternStep = 0;
-  private minimapCacheCanvas: HTMLCanvasElement | null = null;
-  private minimapDirty = true;
-  private lastMinimapBuildAt = 0;
+  private dotPatternState: DotPatternState = { canvas: null, pattern: null, step: 0 };
+  private minimapState: MinimapCacheState = { canvas: null, dirty: true, lastBuildAt: 0 };
   private textLayoutCache = new Map<string, { lines: string[]; truncated: boolean }>();
   private peerNameWidthCache = new Map<string, number>();
+  private worldToScreenBound = (wx: number, wy: number) => this.worldToScreen(wx, wy);
 
   // Camera state
   private camera = { x: 0, y: 0, zoom: 1.0 };
@@ -150,9 +164,9 @@ export class CanvasEngine implements CanvasController {
   constructor(callbacks: CanvasCallbacks = {}) {
     this.callbacks = callbacks;
     this.unsubscribeTheme = onThemeChange(() => {
-      this.dotPattern = null;
-      this.dotPatternStep = 0;
-      this.minimapDirty = true;
+      this.dotPatternState.pattern = null;
+      this.dotPatternState.step = 0;
+      this.minimapState.dirty = true;
       this.renderDirty = true;
     });
     this.canvas = document.createElement('canvas');
@@ -301,7 +315,7 @@ export class CanvasEngine implements CanvasController {
     }
 
     this.elementsDirty = true;
-    this.minimapDirty = true;
+    this.minimapState.dirty = true;
     this.renderDirty = true;
     this.spatialGrid.clear();
     for (const el of this.elements.values()) {
@@ -473,7 +487,7 @@ export class CanvasEngine implements CanvasController {
       }
     }
 
-    this.minimapDirty = true;
+    this.minimapState.dirty = true;
     this.renderDirty = true;
     this.pruneSelection();
   }
@@ -506,7 +520,7 @@ export class CanvasEngine implements CanvasController {
     this.linkConnector(el);
     this.markElementAndConnectorsDirty(el.id);
     this.elementsDirty = true;
-    this.minimapDirty = true;
+    this.minimapState.dirty = true;
     this.renderDirty = true;
     if (!el.deleted && el.type !== 'connector' && !el.hidden) {
       this.spatialGrid.update(el);
@@ -521,7 +535,7 @@ export class CanvasEngine implements CanvasController {
     this.elements.delete(id);
     this.markElementAndConnectorsDirty(id);
     this.elementsDirty = true;
-    this.minimapDirty = true;
+    this.minimapState.dirty = true;
     this.renderDirty = true;
     this.spatialGrid.remove(id);
     if (this.selectedIds.has(id)) {
@@ -781,6 +795,17 @@ export class CanvasEngine implements CanvasController {
     let visibleFrames = 0;
     let visibleConnectors = 0;
     const nowMs = Date.now();
+    const rc: Canvas2DRenderContext = {
+      ctx: this.ctx,
+      camera: this.camera,
+      worldToScreen: this.worldToScreenBound,
+      selectedIds: this.selectedIds,
+      elements: this.elements,
+      cullingEnabled: this.cullingEnabled,
+      imageCache: this.imageCache,
+      textLayoutCache: this.textLayoutCache,
+      peerNameWidthCache: this.peerNameWidthCache
+    };
 
     if (gpuReady && this.gpuStage) {
       // GPU Primary Path: #gpu-stage renders dot grid, frames, connectors, sticky notes, shapes, and images.
@@ -805,18 +830,18 @@ export class CanvasEngine implements CanvasController {
           } else {
             visibleCount++;
             if (el.flashUntil && el.flashUntil > nowMs) {
-              this.drawFlashHighlight(el);
+              drawFlashHighlightOverlay(rc, el);
             }
             if (el.conflict) {
               const s = this.worldToScreen(el.x, el.y);
-              this.drawConflictBadge(el, s.x, s.y, el.width * this.camera.zoom);
+              drawConflictBadgeOverlay(rc, el, s.x, s.y, el.width * this.camera.zoom);
             }
           }
         }
 
         for (let i = 0; i < this.cachedConnectors.length; i++) {
           const conn = this.cachedConnectors[i];
-          if (this.isConnectorVisible(conn, viewLeft, viewTop, viewRight, viewBottom)) {
+          if (isConnectorInViewport(conn, this.elements, viewLeft, viewTop, viewRight, viewBottom)) {
             visibleConnectors++;
             this.visibleElementIds.add(conn.id);
           }
@@ -833,11 +858,11 @@ export class CanvasEngine implements CanvasController {
         for (let i = 0; i < this.cachedShapes.length; i++) {
           const el = this.cachedShapes[i];
           if (el.flashUntil && el.flashUntil > nowMs) {
-            this.drawFlashHighlight(el);
+            drawFlashHighlightOverlay(rc, el);
           }
           if (el.conflict) {
             const s = this.worldToScreen(el.x, el.y);
-            this.drawConflictBadge(el, s.x, s.y, el.width * this.camera.zoom);
+            drawConflictBadgeOverlay(rc, el, s.x, s.y, el.width * this.camera.zoom);
           }
         }
 
@@ -848,9 +873,8 @@ export class CanvasEngine implements CanvasController {
       this.gpuStage.render();
     } else {
       // Canvas 2D Fallback Path (when WebGL context is unavailable or initializing)
-      this.drawDotGrid(w, h);
+      drawDotGridOverlay(rc, w, h, this.dotPatternState);
 
-      // 1. Draw Presentation Frames (viewport culled)
       for (const frame of this.cachedFrames) {
         if (
           this.cullingEnabled &&
@@ -862,17 +886,15 @@ export class CanvasEngine implements CanvasController {
           continue;
         }
         visibleFrames++;
-        this.drawFrame(frame);
+        drawFrameOverlay(rc, frame);
       }
 
-      // 2. Draw Connectors (viewport culled by endpoint bounding box)
       for (const conn of this.cachedConnectors) {
-        if (this.drawConnector(conn, viewLeft, viewTop, viewRight, viewBottom)) {
+        if (drawConnectorOverlay(rc, conn, viewLeft, viewTop, viewRight, viewBottom)) {
           visibleConnectors++;
         }
       }
 
-      // 3. Render Nodes with Viewport Frustum Culling (Spatial Grid Accelerated)
       const visibleShapes = this.cullingEnabled
         ? this.spatialGrid.query({ minX: viewLeft, minY: viewTop, maxX: viewRight, maxY: viewBottom })
         : this.cachedShapes;
@@ -883,8 +905,6 @@ export class CanvasEngine implements CanvasController {
       if (visibleShapes.length > 1) {
         visibleShapes.sort((a, b) => a.zIndex - b.zIndex);
       }
-      // Deep zoom-out LOD: at zoom < 0.35 elements are tiny — skip text/badges/rotation/shadow
-      // and just paint a colored rectangle. This cuts draw time by ~70% at 15% zoom.
       const isDeepLOD = this.camera.zoom < 0.35;
       for (const el of visibleShapes) {
         if (isDeepLOD) {
@@ -894,28 +914,23 @@ export class CanvasEngine implements CanvasController {
           this.ctx.fillStyle = el.color;
           this.ctx.fillRect(s.x, s.y, sw, sh);
         } else {
-          this.drawElement(el, nowMs);
+          drawCanvasElementOverlay(rc, el, nowMs);
         }
       }
     }
 
-    // 4. Draw Transform Bounding Box & Handles for Selected Elements
-    this.drawSelectionGizmo();
+    drawSelectionGizmoOverlay(rc);
 
-    // 5. Draw Marquee Selection Rectangle
     if (this.isMarqueeActive) {
-      this.drawMarqueeBox();
+      drawMarqueeBoxOverlay(rc, this.marqueeStart, this.marqueeEnd);
     }
 
-    // 6. Draw Smart Alignment Guidelines
-    this.drawSmartGuides();
+    drawSmartGuidesOverlay(rc, this.activeGuides);
 
-    // 7. Live Multiplayer Cursors (Viewport culled + LOD batched for 1,000+ active workers)
-    this.drawCursors(viewLeft, viewTop, viewRight, viewBottom, w);
+    drawCursorsOverlay(rc, this.remotePeers, this.localUser, viewLeft, viewTop, viewRight, viewBottom, w);
 
-    // 8. Minimap Radar (Offscreen cached)
     if (this.showMinimap) {
-      this.drawMinimap(w, h, this.cachedShapes);
+      drawMinimapOverlay(rc, w, h, this.cachedShapes, this.minimapState);
     }
 
     this.ctx.restore();
@@ -938,906 +953,6 @@ export class CanvasEngine implements CanvasController {
         drawTimeMs: this.lastDrawTimeMs
       });
     }
-  }
-
-  private isConnectorVisible(
-    conn: CanvasElement,
-    viewLeft: number,
-    viewTop: number,
-    viewRight: number,
-    viewBottom: number
-  ): boolean {
-    if (!conn.fromId || !conn.toId) return false;
-    const fromEl = this.elements.get(conn.fromId);
-    const toEl = this.elements.get(conn.toId);
-    if (!fromEl || !toEl || fromEl.deleted || toEl.deleted || fromEl.hidden || toEl.hidden) {
-      return false;
-    }
-    const minX = Math.min(fromEl.x, toEl.x) - 80;
-    const maxX = Math.max(fromEl.x + fromEl.width, toEl.x + toEl.width) + 80;
-    const minY = Math.min(fromEl.y, toEl.y) - 80;
-    const maxY = Math.max(fromEl.y + fromEl.height, toEl.y + toEl.height) + 80;
-    return maxX >= viewLeft && minX <= viewRight && maxY >= viewTop && minY <= viewBottom;
-  }
-
-  private drawFlashHighlight(el: CanvasElement): void {
-    const s = this.worldToScreen(el.x, el.y);
-    const sw = el.width * this.camera.zoom;
-    const sh = el.height * this.camera.zoom;
-    this.ctx.save();
-    if (el.rotation) {
-      const cx = s.x + sw / 2;
-      const cy = s.y + sh / 2;
-      this.ctx.translate(cx, cy);
-      this.ctx.rotate((el.rotation * Math.PI) / 180);
-      this.ctx.translate(-cx, -cy);
-    }
-    this.ctx.strokeStyle = '#10b981';
-    this.ctx.lineWidth = 2.5;
-    this.ctx.shadowColor = '#10b981';
-    this.ctx.shadowBlur = 16;
-    if (el.type === 'circle') {
-      const r = sw / 2;
-      this.ctx.beginPath();
-      this.ctx.arc(s.x + r, s.y + r, r, 0, Math.PI * 2);
-      this.ctx.stroke();
-    } else {
-      const radius = sw < 30 ? 3 : 8;
-      this.ctx.beginPath();
-      this.ctx.roundRect(s.x, s.y, sw, sh, radius);
-      this.ctx.stroke();
-    }
-    this.ctx.restore();
-  }
-
-  private drawDotGrid(width: number, height: number): void {
-    const zoom = this.camera.zoom;
-    const step = 32 * zoom;
-    if (step < 8) return;
-
-    const quantStep = Math.round(step * 4) / 4;
-    if (!this.dotPatternCanvas || this.dotPatternStep !== quantStep) {
-      this.dotPatternStep = quantStep;
-      const tileSize = Math.max(8, Math.round(quantStep));
-      if (!this.dotPatternCanvas) {
-        this.dotPatternCanvas = document.createElement('canvas');
-      }
-      this.dotPatternCanvas.width = tileSize;
-      this.dotPatternCanvas.height = tileSize;
-      const pctx = this.dotPatternCanvas.getContext('2d');
-      if (pctx) {
-        pctx.clearRect(0, 0, tileSize, tileSize);
-        pctx.fillStyle = getTheme() === 'dark' ? 'rgba(232, 231, 239, 0.11)' : 'rgba(20, 19, 26, 0.12)';
-        const r = Math.max(1, 1.15 * zoom);
-        pctx.beginPath();
-        pctx.arc(r + 1, r + 1, r, 0, Math.PI * 2);
-        pctx.fill();
-        this.dotPattern = this.ctx.createPattern(this.dotPatternCanvas, 'repeat');
-      }
-    }
-
-    if (this.dotPattern) {
-      const start = this.worldToScreen(0, 0);
-      const tileSize = this.dotPatternCanvas.width;
-      const offsetX = ((start.x % tileSize) + tileSize) % tileSize;
-      const offsetY = ((start.y % tileSize) + tileSize) % tileSize;
-
-      this.ctx.save();
-      this.ctx.translate(offsetX, offsetY);
-      this.ctx.fillStyle = this.dotPattern;
-      this.ctx.fillRect(-offsetX, -offsetY, width + tileSize, height + tileSize);
-      this.ctx.restore();
-    }
-  }
-
-  private drawFrame(el: CanvasElement): void {
-    const s = this.worldToScreen(el.x, el.y);
-    const sw = el.width * this.camera.zoom;
-    const sh = el.height * this.camera.zoom;
-    const isSelected = this.selectedIds.has(el.id);
-
-    this.ctx.save();
-    this.ctx.fillStyle = 'rgba(30, 41, 59, 0.25)';
-    this.ctx.fillRect(s.x, s.y, sw, sh);
-
-    this.ctx.strokeStyle = isSelected ? '#3b82f6' : 'rgba(148, 163, 184, 0.4)';
-    this.ctx.lineWidth = isSelected ? 2 : 1.5;
-    this.ctx.setLineDash([8, 6]);
-    this.ctx.strokeRect(s.x, s.y, sw, sh);
-    this.ctx.setLineDash([]);
-
-    // Frame Header Tag
-    const tagH = Math.max(18, 22 * this.camera.zoom);
-    const tagTitle = el.text || 'Presentation Frame';
-    this.ctx.font = `600 ${Math.max(10, 11 * this.camera.zoom)}px system-ui, sans-serif`;
-    const tagW = this.ctx.measureText(tagTitle).width + 16;
-
-    this.ctx.fillStyle = isSelected ? '#3b82f6' : '#334155';
-    this.ctx.beginPath();
-    this.ctx.roundRect(s.x, s.y - tagH, tagW, tagH, [4, 4, 0, 0]);
-    this.ctx.fill();
-
-    this.ctx.fillStyle = '#ffffff';
-    this.ctx.textBaseline = 'middle';
-    this.ctx.fillText(tagTitle, s.x + 8, s.y - tagH / 2);
-
-    this.ctx.restore();
-  }
-
-  private drawElement(el: CanvasElement, nowMs: number = Date.now()): void {
-    const s = this.worldToScreen(el.x, el.y);
-    const sw = el.width * this.camera.zoom;
-    const sh = el.height * this.camera.zoom;
-    const isSelected = this.selectedIds.has(el.id);
-    const isFlashed = Boolean(el.flashUntil && el.flashUntil > nowMs);
-    const opacity = el.opacity !== undefined ? el.opacity : 1.0;
-
-    this.ctx.save();
-    if (opacity < 1.0) this.ctx.globalAlpha = opacity;
-
-    // Apply rotation around element center if configured
-    if (el.rotation) {
-      const cx = s.x + sw / 2;
-      const cy = s.y + sh / 2;
-      this.ctx.translate(cx, cy);
-      this.ctx.rotate((el.rotation * Math.PI) / 180);
-      this.ctx.translate(-cx, -cy);
-    }
-
-    // Apply expensive shadowBlur only to selected/flashed items; normal items get fast crisp drop-shadow
-    if (isFlashed || isSelected) {
-      this.ctx.shadowColor = isFlashed ? '#10b981' : 'rgba(59, 130, 246, 0.45)';
-      this.ctx.shadowBlur = isFlashed ? 18 : 12;
-      this.ctx.shadowOffsetY = 4;
-    }
-
-    // Border configuration
-    const strokeWidth = el.borderWidth ? el.borderWidth * this.camera.zoom : isSelected ? 2.5 : 1;
-    const strokeColor = isFlashed ? '#10b981' : isSelected ? '#3b82f6' : el.borderColor || 'rgba(0,0,0,0.22)';
-    if (el.borderStyle === 'dashed') {
-      this.ctx.setLineDash([6, 4]);
-    }
-
-    if (el.type === 'circle') {
-      const radius = sw / 2;
-      this.ctx.beginPath();
-      this.ctx.arc(s.x + radius, s.y + radius, radius, 0, Math.PI * 2);
-      this.ctx.fillStyle = el.color;
-      this.ctx.fill();
-      this.ctx.lineWidth = strokeWidth;
-      this.ctx.strokeStyle = strokeColor;
-      this.ctx.stroke();
-
-      if (sw >= 24) {
-        this.drawElementText(el.text, s.x + 8, s.y + radius - 10, sw - 16, sh, el);
-      }
-    } else if (el.type === 'image' && el.imageUrl) {
-      const safeUrl = sanitizeImageUrl(el.imageUrl, {
-        allowBlob: true,
-        baseOrigin: typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
-      });
-      let img = safeUrl ? this.imageCache.get(safeUrl) : undefined;
-      if (safeUrl && !img) {
-        img = new Image();
-        img.src = safeUrl;
-        this.imageCache.set(safeUrl, img);
-      }
-      this.ctx.beginPath();
-      this.ctx.roundRect(s.x, s.y, sw, sh, 6);
-      this.ctx.clip();
-      if (img && img.complete && img.naturalWidth > 0) {
-        this.ctx.drawImage(img, s.x, s.y, sw, sh);
-      } else {
-        this.ctx.fillStyle = '#1e293b';
-        this.ctx.fillRect(s.x, s.y, sw, sh);
-        this.ctx.fillStyle = '#94a3b8';
-        this.ctx.font = '12px system-ui, sans-serif';
-        this.ctx.fillText(safeUrl ? 'Loading image...' : 'Image unavailable', s.x + 12, s.y + 24);
-      }
-      this.ctx.lineWidth = strokeWidth;
-      this.ctx.strokeStyle = strokeColor;
-      this.ctx.stroke();
-    } else if (el.type === 'text') {
-      this.ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
-      this.ctx.fillRect(s.x, s.y, sw, sh);
-      if (sw >= 18) {
-        this.drawElementText(el.text, s.x + 4, s.y + 4, sw - 8, sh - 8, el);
-      }
-    } else {
-      const radius = sw < 30 ? 3 : 8;
-      if (!isSelected && !isFlashed && sw >= 24) {
-        // Fast 2px shadow offset without software Gaussian blur
-        this.ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
-        this.ctx.fillRect(s.x + 2, s.y + 3, sw, sh);
-      }
-      if (sw < 35 && !isSelected && !isFlashed) {
-        // Fast solid rect at medium-small zoom-out without roundRect path overhead
-        this.ctx.fillStyle = el.color;
-        this.ctx.fillRect(s.x, s.y, sw, sh);
-      } else {
-        this.ctx.beginPath();
-        this.ctx.roundRect(s.x, s.y, sw, sh, radius);
-        this.ctx.fillStyle = el.color;
-        this.ctx.fill();
-
-        this.ctx.lineWidth = strokeWidth;
-        this.ctx.strokeStyle = strokeColor;
-        this.ctx.stroke();
-      }
-
-      if (sw >= 28 && sh >= 18) {
-        const textPadding = Math.max(6, 14 * this.camera.zoom);
-        this.drawElementText(el.text, s.x + textPadding, s.y + textPadding, sw - textPadding * 2, sh - textPadding * 2, el);
-      }
-    }
-
-    if (el.borderStyle === 'dashed') {
-      this.ctx.setLineDash([]);
-    }
-
-    // Badges: only draw when zoom/size makes them legible
-    if (sw >= 40) {
-      this.drawElementBadges(el, s.x, s.y, sw, sh);
-    }
-
-    if (el.conflict) {
-      this.drawConflictBadge(el, s.x, s.y, sw);
-    }
-
-    this.ctx.restore();
-  }
-
-  private drawElementBadges(el: CanvasElement, sx: number, sy: number, sw: number, sh: number): void {
-    const zoom = this.camera.zoom;
-
-    if (el.locked) {
-      this.ctx.fillStyle = 'rgba(15, 23, 42, 0.7)';
-      this.ctx.beginPath();
-      this.ctx.roundRect(sx + sw - 24, sy + 6, 18, 18, 4);
-      this.ctx.fill();
-      this.ctx.fillStyle = '#f8fafc';
-      this.ctx.font = '11px system-ui';
-      this.ctx.fillText('🔒', sx + sw - 22, sy + 18);
-    }
-
-    if (el.task) {
-      const taskH = Math.max(16, 18 * zoom);
-      const statusColors: Record<string, string> = {
-        backlog: '#64748b',
-        todo: '#3b82f6',
-        in_progress: '#f59e0b',
-        review: '#8b5cf6',
-        completed: '#10b981'
-      };
-      const bg = statusColors[el.task.status] || '#3b82f6';
-      const label = `${el.task.status.toUpperCase()} • ${el.task.priority}`;
-
-      this.ctx.font = `bold ${Math.max(8, 9 * zoom)}px system-ui`;
-      const pillW = this.ctx.measureText(label).width + 12;
-
-      this.ctx.fillStyle = bg;
-      this.ctx.beginPath();
-      this.ctx.roundRect(sx + 6, sy + 6, pillW, taskH, 4);
-      this.ctx.fill();
-
-      this.ctx.fillStyle = '#ffffff';
-      this.ctx.textBaseline = 'middle';
-      this.ctx.fillText(label, sx + 12, sy + 6 + taskH / 2);
-    }
-
-    if (el.comments && el.comments.length > 0) {
-      const count = el.comments.length;
-      this.ctx.fillStyle = '#2563eb';
-      this.ctx.beginPath();
-      this.ctx.roundRect(sx + sw - 26, sy - 10, 22, 16, 8);
-      this.ctx.fill();
-      this.ctx.fillStyle = '#ffffff';
-      this.ctx.font = 'bold 9px system-ui';
-      this.ctx.textBaseline = 'middle';
-      this.ctx.fillText(`💬${count}`, sx + sw - 24, sy - 2);
-    }
-
-    if (el.reactions && Object.keys(el.reactions).length > 0) {
-      let offsetRx = sx + 6;
-      const rY = sy + sh - Math.max(18, 20 * zoom);
-      Object.entries(el.reactions).forEach(([emoji, users]) => {
-        if (users.length === 0) return;
-        const text = `${emoji} ${users.length}`;
-        this.ctx.font = '10px system-ui';
-        const rw = this.ctx.measureText(text).width + 8;
-        this.ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-        this.ctx.beginPath();
-        this.ctx.roundRect(offsetRx, rY, rw, 16, 8);
-        this.ctx.fill();
-        this.ctx.fillStyle = '#0f172a';
-        this.ctx.fillText(text, offsetRx + 4, rY + 12);
-        offsetRx += rw + 4;
-      });
-    }
-  }
-
-  private drawConflictBadge(el: CanvasElement, sx: number, sy: number, sw: number): void {
-    if (!el.conflict) return;
-
-    const zoom = this.camera.zoom;
-    const badgeH = Math.max(22, 26 * zoom);
-    const badgeW = Math.max(210, sw);
-    const badgeY = sy - badgeH - 6;
-
-    this.ctx.save();
-    this.ctx.fillStyle = '#dc2626';
-    this.ctx.beginPath();
-    this.ctx.roundRect(sx, badgeY, badgeW, badgeH, 6);
-    this.ctx.fill();
-
-    this.ctx.fillStyle = '#ffffff';
-    this.ctx.font = `bold ${Math.max(9, 11 * zoom)}px system-ui, sans-serif`;
-    this.ctx.textBaseline = 'middle';
-    const msg = `Conflict: ${el.conflict.field} (${el.conflict.winning})`;
-    this.ctx.fillText(msg, sx + 8, badgeY + badgeH / 2);
-
-    const btnW = Math.max(76, 82 * zoom);
-    const btnH = badgeH - 6;
-    const btnX = sx + badgeW - btnW - 4;
-    const btnY = badgeY + 3;
-
-    this.ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-    this.ctx.beginPath();
-    this.ctx.roundRect(btnX, btnY, btnW, btnH, 4);
-    this.ctx.fill();
-
-    this.ctx.fillStyle = '#ffffff';
-    this.ctx.font = `600 ${Math.max(8, 10 * zoom)}px system-ui, sans-serif`;
-    this.ctx.fillText(`Keep: ${el.conflict.losing}`, btnX + 6, btnY + btnH / 2);
-    this.ctx.restore();
-  }
-
-  private drawElementText(
-    text: string,
-    x: number,
-    y: number,
-    maxWidth: number,
-    maxHeight: number,
-    el?: CanvasElement
-  ): void {
-    if (!text || maxWidth <= 10 || maxHeight <= 10) return;
-    const baseSize = el?.fontSize || 14;
-    const fontSize = Math.max(8, Math.min(28, Math.round(baseSize * this.camera.zoom * 2) / 2));
-    if (fontSize < 8) return;
-
-    const fontFamily = el?.fontFamily || 'system-ui, -apple-system, sans-serif';
-    this.ctx.font = `600 ${fontSize}px ${fontFamily}`;
-    this.ctx.fillStyle = '#0f172a';
-    this.ctx.textBaseline = 'top';
-
-    const lineHeight = fontSize * 1.35;
-    const cacheKey = `${el?.id || ''}|${text}|${Math.round(maxWidth)}|${Math.round(maxHeight)}|${fontSize}`;
-    let layout = this.textLayoutCache.get(cacheKey);
-
-    if (!layout) {
-      if (this.textLayoutCache.size > 4000) {
-        this.textLayoutCache.clear();
-      }
-      const words = text.split(/\s+/);
-      const lines: string[] = [];
-      let line = '';
-      let currentY = 0;
-      let truncated = false;
-
-      for (let n = 0; n < words.length; n++) {
-        const testLine = line + words[n] + ' ';
-        if (this.ctx.measureText(testLine).width > maxWidth && n > 0) {
-          lines.push(line);
-          line = words[n] + ' ';
-          currentY += lineHeight;
-          if (currentY + lineHeight > maxHeight) {
-            truncated = true;
-            break;
-          }
-        } else {
-          line = testLine;
-        }
-      }
-      if (!truncated) {
-        lines.push(line);
-      } else {
-        lines.push('...');
-      }
-      layout = { lines, truncated };
-      this.textLayoutCache.set(cacheKey, layout);
-    }
-
-    let drawY = y;
-    for (let i = 0; i < layout.lines.length; i++) {
-      this.ctx.fillText(layout.lines[i], x, drawY);
-      drawY += lineHeight;
-    }
-  }
-
-  // Advanced Connectors: Straight, Elbow (Orthogonal), Curved (Bézier) with Viewport Culling
-  private drawConnector(
-    conn: CanvasElement,
-    viewLeft: number,
-    viewTop: number,
-    viewRight: number,
-    viewBottom: number
-  ): boolean {
-    if (!conn.fromId || !conn.toId) return false;
-    const fromEl = this.elements.get(conn.fromId);
-    const toEl = this.elements.get(conn.toId);
-    if (!fromEl || !toEl || fromEl.deleted || toEl.deleted) return false;
-
-    // Smart anchor points based on relative positions
-    const fromCx = fromEl.x + fromEl.width / 2;
-    const fromCy = fromEl.y + fromEl.height / 2;
-    const toCx = toEl.x + toEl.width / 2;
-    const toCy = toEl.y + toEl.height / 2;
-
-    let fromAnchor = { x: fromEl.x + fromEl.width, y: fromCy };
-    let toAnchor = { x: toEl.x, y: toCy };
-
-    if (Math.abs(toCx - fromCx) < Math.abs(toCy - fromCy) * 0.65) {
-      // Vertically stacked
-      if (toCy >= fromCy) {
-        fromAnchor = { x: fromCx, y: fromEl.y + fromEl.height };
-        toAnchor = { x: toCx, y: toEl.y };
-      } else {
-        fromAnchor = { x: fromCx, y: fromEl.y };
-        toAnchor = { x: toCx, y: toEl.y + toEl.height };
-      }
-    } else if (toCx < fromCx) {
-      fromAnchor = { x: fromEl.x, y: fromCy };
-      toAnchor = { x: toEl.x + toEl.width, y: toCy };
-    }
-
-    // Frustum cull connector
-    if (this.cullingEnabled) {
-      const minX = Math.min(fromAnchor.x, toAnchor.x);
-      const maxX = Math.max(fromAnchor.x, toAnchor.x);
-      const minY = Math.min(fromAnchor.y, toAnchor.y);
-      const maxY = Math.max(fromAnchor.y, toAnchor.y);
-      if (maxX < viewLeft || minX > viewRight || maxY < viewTop || minY > viewBottom) {
-        return false;
-      }
-    }
-
-    const start = this.worldToScreen(fromAnchor.x, fromAnchor.y);
-    const end = this.worldToScreen(toAnchor.x, toAnchor.y);
-
-    this.ctx.save();
-    this.ctx.strokeStyle = conn.color || '#60a5fa';
-    this.ctx.lineWidth = Math.max(2, 2.5 * this.camera.zoom);
-
-    if (conn.connectorStyle === 'dashed') {
-      this.ctx.setLineDash([8, 6]);
-    } else if (conn.connectorStyle === 'dotted') {
-      this.ctx.setLineDash([3, 4]);
-    }
-
-    const type = conn.connectorType || 'straight';
-
-    this.ctx.beginPath();
-    this.ctx.moveTo(start.x, start.y);
-
-    let midX = (start.x + end.x) / 2;
-    let midY = (start.y + end.y) / 2;
-    let angle = Math.atan2(end.y - start.y, end.x - start.x);
-
-    if (type === 'elbow') {
-      this.ctx.lineTo(midX, start.y);
-      this.ctx.lineTo(midX, end.y);
-      this.ctx.lineTo(end.x, end.y);
-      angle = Math.atan2(0, end.x - midX || 1);
-    } else if (type === 'curved') {
-      const dx = Math.max(40 * this.camera.zoom, Math.abs(end.x - start.x) * 0.5);
-      const dir = end.x >= start.x ? 1 : -1;
-      const cp1 = { x: start.x + dx * dir, y: start.y };
-      const cp2 = { x: end.x - dx * dir, y: end.y };
-      this.ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, end.x, end.y);
-      midX = (start.x + cp1.x + cp2.x + end.x) / 4;
-      midY = (start.y + cp1.y + cp2.y + end.y) / 4;
-      angle = Math.atan2(end.y - cp2.y, end.x - cp2.x);
-    } else {
-      this.ctx.lineTo(end.x, end.y);
-    }
-    this.ctx.stroke();
-    this.ctx.setLineDash([]);
-
-    // Draw End Arrowhead
-    const arrowLen = Math.max(8, 12 * this.camera.zoom);
-    this.ctx.fillStyle = conn.color || '#60a5fa';
-    this.ctx.beginPath();
-    this.ctx.moveTo(end.x, end.y);
-    this.ctx.lineTo(
-      end.x - arrowLen * Math.cos(angle - Math.PI / 6),
-      end.y - arrowLen * Math.sin(angle - Math.PI / 6)
-    );
-    this.ctx.lineTo(
-      end.x - arrowLen * Math.cos(angle + Math.PI / 6),
-      end.y - arrowLen * Math.sin(angle + Math.PI / 6)
-    );
-    this.ctx.closePath();
-    this.ctx.fill();
-
-    // Connector Text Label along midpoint
-    if (conn.connectorLabel) {
-      this.ctx.font = '600 11px system-ui, sans-serif';
-      const labelW = this.ctx.measureText(conn.connectorLabel).width + 12;
-      this.ctx.fillStyle = '#1e293b';
-      this.ctx.beginPath();
-      this.ctx.roundRect(midX - labelW / 2, midY - 10, labelW, 20, 4);
-      this.ctx.fill();
-      this.ctx.strokeStyle = '#475569';
-      this.ctx.stroke();
-
-      this.ctx.fillStyle = '#f8fafc';
-      this.ctx.textBaseline = 'middle';
-      this.ctx.textAlign = 'center';
-      this.ctx.fillText(conn.connectorLabel, midX, midY);
-      this.ctx.textAlign = 'start';
-    }
-
-    this.ctx.restore();
-    return true;
-  }
-
-  // Draw Selection Bounding Box & 8 Resize Handles + Rotation Gizmo
-  private drawSelectionGizmo(): void {
-    if (this.selectedIds.size === 0) return;
-
-    let minX = Infinity,
-      minY = Infinity,
-      maxX = -Infinity,
-      maxY = -Infinity;
-    for (const id of this.selectedIds) {
-      const el = this.elements.get(id);
-      if (!el || el.deleted) continue;
-      if (el.type === 'connector') {
-        const anchors = this.getConnectorAnchors(el);
-        if (anchors) {
-          const s = this.worldToScreen(anchors.fromX, anchors.fromY);
-          const e = this.worldToScreen(anchors.toX, anchors.toY);
-          const midX = (s.x + e.x) * 0.5;
-          const type = el.connectorType || 'straight';
-
-          this.ctx.save();
-          this.ctx.strokeStyle = '#FF4D00';
-          this.ctx.lineWidth = Math.max(4, 3.5 * this.camera.zoom);
-          this.ctx.globalAlpha = 0.72;
-          this.ctx.beginPath();
-          this.ctx.moveTo(s.x, s.y);
-          if (type === 'elbow') {
-            this.ctx.lineTo(midX, s.y);
-            this.ctx.lineTo(midX, e.y);
-            this.ctx.lineTo(e.x, e.y);
-          } else if (type === 'curved') {
-            const dx = Math.max(40 * this.camera.zoom, Math.abs(e.x - s.x) * 0.5);
-            const dir = e.x >= s.x ? 1 : -1;
-            this.ctx.bezierCurveTo(s.x + dx * dir, s.y, e.x - dx * dir, e.y, e.x, e.y);
-          } else {
-            this.ctx.lineTo(e.x, e.y);
-          }
-          this.ctx.stroke();
-
-          this.ctx.globalAlpha = 1;
-          this.ctx.fillStyle = '#FFFFFF';
-          this.ctx.strokeStyle = '#FF4D00';
-          this.ctx.lineWidth = 2;
-          for (const pt of [s, e]) {
-            this.ctx.beginPath();
-            this.ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
-            this.ctx.fill();
-            this.ctx.stroke();
-          }
-          this.ctx.restore();
-        }
-      } else {
-        minX = Math.min(minX, el.x);
-        minY = Math.min(minY, el.y);
-        maxX = Math.max(maxX, el.x + el.width);
-        maxY = Math.max(maxY, el.y + el.height);
-      }
-    }
-    if (!isFinite(minX)) return;
-
-    const s = this.worldToScreen(minX, minY);
-    const sw = (maxX - minX) * this.camera.zoom;
-    const sh = (maxY - minY) * this.camera.zoom;
-
-    this.ctx.save();
-    this.ctx.strokeStyle = '#FF4D00';
-    this.ctx.lineWidth = 1.75;
-    this.ctx.strokeRect(s.x - 3, s.y - 3, sw + 6, sh + 6);
-
-    const hSize = 8;
-    const handles = [
-      { type: 'nw', x: s.x - 3, y: s.y - 3 },
-      { type: 'n', x: s.x + sw / 2, y: s.y - 3 },
-      { type: 'ne', x: s.x + sw + 3, y: s.y - 3 },
-      { type: 'e', x: s.x + sw + 3, y: s.y + sh / 2 },
-      { type: 'se', x: s.x + sw + 3, y: s.y + sh + 3 },
-      { type: 's', x: s.x + sw / 2, y: s.y + sh + 3 },
-      { type: 'sw', x: s.x - 3, y: s.y + sh + 3 },
-      { type: 'w', x: s.x - 3, y: s.y + sh / 2 }
-    ];
-
-    this.ctx.fillStyle = '#FFFFFF';
-    this.ctx.strokeStyle = '#FF4D00';
-    this.ctx.lineWidth = 1.75;
-    handles.forEach((h) => {
-      this.ctx.fillRect(h.x - hSize / 2, h.y - hSize / 2, hSize, hSize);
-      this.ctx.strokeRect(h.x - hSize / 2, h.y - hSize / 2, hSize, hSize);
-    });
-
-    const rotDist = 24;
-    const rotX = s.x + sw / 2;
-    const rotY = s.y - 3 - rotDist;
-
-    this.ctx.beginPath();
-    this.ctx.moveTo(rotX, s.y - 3);
-    this.ctx.lineTo(rotX, rotY);
-    this.ctx.stroke();
-
-    this.ctx.beginPath();
-    this.ctx.arc(rotX, rotY, 5, 0, Math.PI * 2);
-    this.ctx.fill();
-    this.ctx.stroke();
-
-    this.ctx.restore();
-  }
-
-  private drawMarqueeBox(): void {
-    const s1 = this.worldToScreen(this.marqueeStart.x, this.marqueeStart.y);
-    const s2 = this.worldToScreen(this.marqueeEnd.x, this.marqueeEnd.y);
-    const x = Math.min(s1.x, s2.x);
-    const y = Math.min(s1.y, s2.y);
-    const w = Math.abs(s2.x - s1.x);
-    const h = Math.abs(s2.y - s1.y);
-
-    this.ctx.save();
-    this.ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
-    this.ctx.fillRect(x, y, w, h);
-    this.ctx.strokeStyle = '#3b82f6';
-    this.ctx.lineWidth = 1;
-    this.ctx.setLineDash([4, 4]);
-    this.ctx.strokeRect(x, y, w, h);
-    this.ctx.restore();
-  }
-
-  private drawSmartGuides(): void {
-    if (this.activeGuides.length === 0) return;
-    this.ctx.save();
-    this.ctx.strokeStyle = '#06b6d4';
-    this.ctx.lineWidth = 1;
-    this.ctx.setLineDash([4, 4]);
-
-    for (const g of this.activeGuides) {
-      if (g.type === 'x') {
-        const s = this.worldToScreen(g.pos, g.start);
-        const sEnd = this.worldToScreen(g.pos, g.end);
-        this.ctx.beginPath();
-        this.ctx.moveTo(s.x, s.y);
-        this.ctx.lineTo(s.x, sEnd.y);
-        this.ctx.stroke();
-      } else {
-        const s = this.worldToScreen(g.start, g.pos);
-        const sEnd = this.worldToScreen(g.end, g.pos);
-        this.ctx.beginPath();
-        this.ctx.moveTo(s.x, s.y);
-        this.ctx.lineTo(sEnd.x, s.y);
-        this.ctx.stroke();
-      }
-    }
-    this.ctx.restore();
-  }
-
-  private drawCursor(worldX: number, worldY: number, name: string, color: string): void {
-    const s = this.worldToScreen(worldX, worldY);
-
-    this.ctx.save();
-    this.ctx.fillStyle = color;
-    this.ctx.beginPath();
-    this.ctx.moveTo(s.x, s.y);
-    this.ctx.lineTo(s.x + 14, s.y + 14);
-    this.ctx.lineTo(s.x + 4, s.y + 14);
-    this.ctx.lineTo(s.x, s.y + 20);
-    this.ctx.closePath();
-    this.ctx.fill();
-    this.ctx.strokeStyle = '#ffffff';
-    this.ctx.lineWidth = 1.5;
-    this.ctx.stroke();
-
-    let textW = this.peerNameWidthCache.get(name);
-    this.ctx.font = '600 11px system-ui, sans-serif';
-    if (textW === undefined) {
-      textW = this.ctx.measureText(name).width;
-      if (this.peerNameWidthCache.size > 2000) this.peerNameWidthCache.clear();
-      this.peerNameWidthCache.set(name, textW);
-    }
-
-    this.ctx.fillStyle = color;
-    this.ctx.beginPath();
-    this.ctx.roundRect(s.x + 12, s.y + 16, textW + 12, 18, 4);
-    this.ctx.fill();
-
-    this.ctx.fillStyle = '#ffffff';
-    this.ctx.fillText(name, s.x + 18, s.y + 29);
-    this.ctx.restore();
-  }
-
-  // Live Awareness cursors (Viewport-culled & Color-Batched LOD for 1,000+ concurrent workers at 60 FPS)
-  private drawCursors(
-    viewLeft: number,
-    viewTop: number,
-    viewRight: number,
-    viewBottom: number,
-    viewW: number
-  ): void {
-    const totalPeers = this.remotePeers.size;
-    if (totalPeers > 0) {
-      const maxFullBadges = totalPeers > 100 ? 6 : 16;
-      let badgesDrawn = 0;
-      const batchedByColor = new Map<string, number[]>();
-
-      this.ctx.save();
-      for (const peer of this.remotePeers.values()) {
-        if (!peer.cursor) continue;
-        const cx = peer.cursor.x;
-        const cy = peer.cursor.y;
-        // Viewport cull offscreen cursors
-        if (cx < viewLeft || cx > viewRight || cy < viewTop || cy > viewBottom) {
-          continue;
-        }
-
-        const color = peer.color || '#ec4899';
-        if (badgesDrawn < maxFullBadges) {
-          this.drawCursor(cx, cy, peer.name, color);
-          badgesDrawn++;
-        } else {
-          const s = this.worldToScreen(cx, cy);
-          let coords = batchedByColor.get(color);
-          if (!coords) {
-            coords = [];
-            batchedByColor.set(color, coords);
-          }
-          coords.push(s.x, s.y);
-        }
-      }
-
-      // Render up to 1,000+ remaining visible workers in ~7 batched vector arrow draw calls
-      if (batchedByColor.size > 0) {
-        batchedByColor.forEach((coords, color) => {
-          this.ctx.fillStyle = color;
-          this.ctx.beginPath();
-          for (let i = 0; i < coords.length; i += 2) {
-            const x = coords[i];
-            const y = coords[i + 1];
-            this.ctx.moveTo(x, y);
-            this.ctx.lineTo(x + 8, y + 7);
-            this.ctx.lineTo(x + 2, y + 9);
-            this.ctx.closePath();
-          }
-          this.ctx.fill();
-        });
-      }
-      this.ctx.restore();
-
-      if (totalPeers > 2) {
-        const badgeText = `${totalPeers.toLocaleString()} Active Workers`;
-        this.ctx.save();
-        this.ctx.font = '600 11px Inter, system-ui, sans-serif';
-        const tw = this.ctx.measureText(badgeText).width + 24;
-        const bx = Math.max(14, viewW / 2 - tw / 2);
-        const by = 14;
-        this.ctx.fillStyle = '#111111';
-        this.ctx.strokeStyle = '#FF4D00';
-        this.ctx.lineWidth = 1.25;
-        this.ctx.beginPath();
-        this.ctx.roundRect(bx, by, tw, 24, 999);
-        this.ctx.fill();
-        this.ctx.stroke();
-        this.ctx.fillStyle = '#FFFFFF';
-        this.ctx.textBaseline = 'middle';
-        this.ctx.fillText(badgeText, bx + 12, by + 12);
-        this.ctx.restore();
-      }
-    }
-
-    if (this.localUser.cursor) {
-      this.drawCursor(this.localUser.cursor.x, this.localUser.cursor.y, this.localUser.name, this.localUser.color);
-    }
-  }
-
-  // Minimap Radar (Offscreen layer cached so 10,000 objects render in <0.05ms per frame)
-  private drawMinimap(viewW: number, viewH: number, elements: CanvasElement[]): void {
-    const mapW = 160;
-    const mapH = 110;
-    const mapX = viewW - mapW - 16;
-    const mapY = viewH - mapH - 42;
-    const radarRange = 3000;
-    const scale = mapW / radarRange;
-
-    const now = performance.now();
-    if (!this.minimapCacheCanvas) {
-      this.minimapCacheCanvas = document.createElement('canvas');
-      this.minimapCacheCanvas.width = mapW;
-      this.minimapCacheCanvas.height = mapH;
-      this.minimapDirty = true;
-    }
-
-    if (this.minimapDirty && now - this.lastMinimapBuildAt >= 200) {
-      this.minimapDirty = false;
-      this.lastMinimapBuildAt = now;
-      const mctx = this.minimapCacheCanvas.getContext('2d');
-      if (mctx) {
-        mctx.clearRect(0, 0, mapW, mapH);
-        const mcx = mapW / 2;
-        const mcy = mapH / 2;
-
-        mctx.strokeStyle = 'rgba(251, 191, 36, 0.08)';
-        mctx.lineWidth = 1;
-        mctx.beginPath();
-        mctx.moveTo(0, mcy);
-        mctx.lineTo(mapW, mcy);
-        mctx.moveTo(mcx, 0);
-        mctx.lineTo(mcx, mapH);
-        mctx.stroke();
-
-        // Cap minimap fillRect stride if massive board
-        const step = elements.length > 3000 ? Math.ceil(elements.length / 3000) : 1;
-        for (let i = 0; i < elements.length; i += step) {
-          const el = elements[i];
-          const rx = mcx + el.x * scale;
-          const ry = mcy + el.y * scale;
-          if (rx < -10 || rx > mapW + 10 || ry < -10 || ry > mapH + 10) continue;
-          const rw = Math.max(2, el.width * scale);
-          const rh = Math.max(2, el.height * scale);
-          mctx.fillStyle = el.color || '#60a5fa';
-          mctx.fillRect(rx, ry, rw, rh);
-        }
-      }
-    }
-
-    const isDark = getTheme() === 'dark';
-    this.ctx.save();
-    this.ctx.fillStyle = isDark ? 'rgba(24, 25, 28, 0.92)' : 'rgba(255, 255, 255, 0.95)';
-    this.ctx.strokeStyle = isDark ? 'rgba(237, 237, 239, 0.14)' : '#CFCBC0';
-    this.ctx.lineWidth = 1.2;
-    this.ctx.beginPath();
-    this.ctx.roundRect(mapX, mapY, mapW, mapH, 8);
-    this.ctx.fill();
-    this.ctx.stroke();
-
-    this.ctx.beginPath();
-    this.ctx.roundRect(mapX, mapY, mapW, mapH, 8);
-    this.ctx.clip();
-
-    this.ctx.drawImage(this.minimapCacheCanvas, mapX, mapY);
-
-    const cx = mapX + mapW / 2;
-    const cy = mapY + mapH / 2;
-    const camW = (viewW / this.camera.zoom) * scale;
-    const camH = (viewH / this.camera.zoom) * scale;
-    const camX = cx + (this.camera.x - viewW / (2 * this.camera.zoom)) * scale;
-    const camY = cy + (this.camera.y - viewH / (2 * this.camera.zoom)) * scale;
-
-    this.ctx.fillStyle = 'rgba(255, 77, 0, 0.12)';
-    this.ctx.strokeStyle = '#FF4D00';
-    this.ctx.lineWidth = 1.5;
-    this.ctx.fillRect(camX, camY, camW, camH);
-    this.ctx.strokeRect(camX, camY, camW, camH);
-
-    // Crisp Swiss ink pill backdrop for RADAR label
-    this.ctx.fillStyle = '#111111';
-    this.ctx.beginPath();
-    this.ctx.roundRect(mapX + 6, mapY + 6, 44, 15, 4);
-    this.ctx.fill();
-    this.ctx.fillStyle = '#FFFFFF';
-    this.ctx.font = '700 8px JetBrains Mono, monospace';
-    this.ctx.textBaseline = 'middle';
-    this.ctx.fillText('RADAR', mapX + 12, mapY + 13.5);
-
-    this.ctx.restore();
   }
 
   // --- Interaction Event Listeners ---
@@ -2128,7 +1243,7 @@ export class CanvasEngine implements CanvasController {
           el.height = Math.round(newH);
           this.spatialGrid.update(el);
           this.markElementAndConnectorsDirty(selId);
-          this.minimapDirty = true;
+          this.minimapState.dirty = true;
           this.renderDirty = true;
 
           const now = performance.now();
@@ -2222,7 +1337,7 @@ export class CanvasEngine implements CanvasController {
           batchUpdates.push({ id, x: el.x, y: el.y });
         }
       });
-      this.minimapDirty = true;
+      this.minimapState.dirty = true;
       this.renderDirty = true;
 
       const now = performance.now();
@@ -2293,28 +1408,7 @@ export class CanvasEngine implements CanvasController {
   }
 
   private hitTestHandles(sx: number, sy: number, el: CanvasElement): ResizeHandleType | null {
-    const s = this.worldToScreen(el.x, el.y);
-    const sw = el.width * this.camera.zoom;
-    const sh = el.height * this.camera.zoom;
-    const r = 10;
-
-    // Check Rotation Handle first
-    const rotDist = 24;
-    const rotX = s.x + sw / 2;
-    const rotY = s.y - 3 - rotDist;
-    if (Math.hypot(sx - rotX, sy - rotY) <= r) return 'rot';
-
-    const check = (hx: number, hy: number) => Math.hypot(sx - hx, sy - hy) <= r;
-    if (check(s.x - 3, s.y - 3)) return 'nw';
-    if (check(s.x + sw / 2, s.y - 3)) return 'n';
-    if (check(s.x + sw + 3, s.y - 3)) return 'ne';
-    if (check(s.x + sw + 3, s.y + sh / 2)) return 'e';
-    if (check(s.x + sw + 3, s.y + sh + 3)) return 'se';
-    if (check(s.x + sw / 2, s.y + sh + 3)) return 's';
-    if (check(s.x - 3, s.y + sh + 3)) return 'sw';
-    if (check(s.x - 3, s.y + sh / 2)) return 'w';
-
-    return null;
+    return hitTestResizeHandles(sx, sy, el, this.camera.zoom, this.worldToScreenBound);
   }
 
   private handleWheel(e: WheelEvent): void {
@@ -2358,121 +1452,15 @@ export class CanvasEngine implements CanvasController {
     this.callbacks.onFileDrop?.(file, world.x, world.y);
   }
 
-  private getConnectorAnchors(conn: CanvasElement): { fromX: number; fromY: number; toX: number; toY: number } | null {
-    if (!conn.fromId || !conn.toId) return null;
-    const fromEl = this.elements.get(conn.fromId);
-    const toEl = this.elements.get(conn.toId);
-    if (!fromEl || !toEl || fromEl.deleted || toEl.deleted || fromEl.hidden || toEl.hidden) return null;
-
-    const fromCx = fromEl.x + fromEl.width / 2;
-    const fromCy = fromEl.y + fromEl.height / 2;
-    const toCx = toEl.x + toEl.width / 2;
-    const toCy = toEl.y + toEl.height / 2;
-
-    let fromX = fromEl.x + fromEl.width;
-    let fromY = fromCy;
-    let toX = toEl.x;
-    let toY = toCy;
-
-    if (Math.abs(toCx - fromCx) < Math.abs(toCy - fromCy) * 0.65) {
-      if (toCy >= fromCy) {
-        fromX = fromCx;
-        fromY = fromEl.y + fromEl.height;
-        toX = toCx;
-        toY = toEl.y;
-      } else {
-        fromX = fromCx;
-        fromY = fromEl.y;
-        toX = toCx;
-        toY = toEl.y + toEl.height;
-      }
-    } else if (toCx < fromCx) {
-      fromX = fromEl.x;
-      fromY = fromCy;
-      toX = toEl.x + toEl.width;
-      toY = toCy;
-    }
-
-    return { fromX, fromY, toX, toY };
-  }
-
-  private distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const lenSq = dx * dx + dy * dy;
-    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
-    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-  }
-
   private hitTest(wx: number, wy: number): CanvasElement | null {
-    const candidates = this.spatialGrid.queryPoint(wx, wy);
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.zIndex - a.zIndex);
-      for (const el of candidates) {
-        if (el.deleted || el.hidden) continue;
-        if (el.type === 'circle') {
-          const radius = el.width / 2;
-          const cx = el.x + radius;
-          const cy = el.y + radius;
-          const dist = Math.hypot(wx - cx, wy - cy);
-          if (dist <= radius) return el;
-        } else {
-          return el;
-        }
-      }
-    }
-
-    // Fallback hit-test against active connectors within world tolerance
-    const hitTolerance = 10 / this.camera.zoom;
-    for (let i = this.cachedConnectors.length - 1; i >= 0; i--) {
-      const conn = this.cachedConnectors[i];
-      if (conn.deleted || conn.hidden) continue;
-      const anchors = this.getConnectorAnchors(conn);
-      if (!anchors) continue;
-
-      const { fromX, fromY, toX, toY } = anchors;
-      const minX = Math.min(fromX, toX) - 60 - hitTolerance;
-      const maxX = Math.max(fromX, toX) + 60 + hitTolerance;
-      const minY = Math.min(fromY, toY) - 60 - hitTolerance;
-      const maxY = Math.max(fromY, toY) + 60 + hitTolerance;
-      if (wx < minX || wx > maxX || wy < minY || wy > maxY) continue;
-
-      const type = conn.connectorType || 'straight';
-      if (type === 'elbow') {
-        const midX = (fromX + toX) * 0.5;
-        if (
-          this.distToSegment(wx, wy, fromX, fromY, midX, fromY) <= hitTolerance ||
-          this.distToSegment(wx, wy, midX, fromY, midX, toY) <= hitTolerance ||
-          this.distToSegment(wx, wy, midX, toY, toX, toY) <= hitTolerance
-        ) {
-          return conn;
-        }
-      } else if (type === 'curved') {
-        const dx = Math.max(40, Math.abs(toX - fromX) * 0.5);
-        const dir = toX >= fromX ? 1 : -1;
-        const cp1x = fromX + dx * dir;
-        const cp2x = toX - dx * dir;
-        let prevX = fromX;
-        let prevY = fromY;
-        const segs = 12;
-        for (let s = 1; s <= segs; s++) {
-          const t = s / segs;
-          const mt = 1 - t;
-          const bx = mt * mt * mt * fromX + 3 * mt * mt * t * cp1x + 3 * mt * t * t * cp2x + t * t * t * toX;
-          const by = mt * mt * mt * fromY + 3 * mt * mt * t * fromY + 3 * mt * t * t * toY + t * t * t * toY;
-          if (this.distToSegment(wx, wy, prevX, prevY, bx, by) <= hitTolerance) {
-            return conn;
-          }
-          prevX = bx;
-          prevY = by;
-        }
-      } else if (this.distToSegment(wx, wy, fromX, fromY, toX, toY) <= hitTolerance) {
-        return conn;
-      }
-    }
-
-    return null;
+    return hitTestElements(
+      wx,
+      wy,
+      this.spatialGrid,
+      this.elements,
+      this.cachedConnectors,
+      this.camera.zoom
+    );
   }
 
   public resizeCanvas(): void {
