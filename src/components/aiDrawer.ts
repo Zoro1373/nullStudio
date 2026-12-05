@@ -2,7 +2,7 @@ import type { CRDTStore } from '../store/crdt';
 import type { AIAssistant, BoardSummaryResult, DuplicateGroup } from '../ai/assistant';
 import type { TaskData } from '../types/canvas';
 import { ExportImportManager } from '../utils/exportImport';
-import { escapeHtml } from '../utils/sanitize';
+import { escapeHtml, sanitizeCssColor } from '../utils/sanitize';
 
 export interface AiDrawerCallbacks {
   onShowToast: (msg: string, type?: 'info' | 'success' | 'danger') => void;
@@ -183,7 +183,7 @@ export class AiDrawer {
             ${clusters
               .map(
                 (c) => `
-              <div class="cluster-summary-badge" style="border-left: 4px solid ${escapeHtml(c.color)}">
+              <div class="cluster-summary-badge" style="border-left: 4px solid ${escapeHtml(sanitizeCssColor(c.color, '#3b82f6'))}">
                 <strong>${escapeHtml(c.name)}</strong>: ${c.elementIds.length} notes
               </div>
             `

@@ -1,6 +1,7 @@
 import { Application, Container, Graphics, Sprite, Text, Texture, TilingSprite } from 'pixi.js';
 import type { CanvasElement } from '../types/canvas';
 import { getTheme, onThemeChange, type StudioTheme } from '../utils/theme';
+import { sanitizeImageUrl } from '../utils/sanitize';
 
 export interface GpuCameraState {
   x: number;
@@ -952,6 +953,15 @@ export class GpuStage {
   }
 
   private getOrLoadTexture(url: string, elementId: string): Texture | null {
+    const safeUrl = sanitizeImageUrl(url, {
+      allowBlob: true,
+      baseOrigin: typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    });
+    if (!safeUrl) {
+      this.failedUrls.add(url);
+      return null;
+    }
+
     const cached = this.textureCache.get(url);
     if (cached) return cached;
 
@@ -968,7 +978,7 @@ export class GpuStage {
 
     this.loadingUrls.add(url);
     const img = new Image();
-    if (!url.startsWith('/') && !url.startsWith('blob:') && !url.startsWith('data:')) {
+    if (!safeUrl.startsWith('/') && !safeUrl.startsWith('blob:')) {
       img.crossOrigin = 'anonymous';
     }
     img.onload = () => {
@@ -995,7 +1005,7 @@ export class GpuStage {
         this.onTextureReadyCallback?.(Array.from(waitingIds));
       }
     };
-    img.src = url;
+    img.src = safeUrl;
     return null;
   }
 

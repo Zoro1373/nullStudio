@@ -7,7 +7,7 @@ import type {
   ActivityItem,
   AppNotification
 } from '../types/canvas';
-import { escapeHtml } from '../utils/sanitize';
+import { escapeHtml, sanitizeCssColor } from '../utils/sanitize';
 
 export interface CollaborationUiCallbacks {
   onSelectElement?: (id: string) => void;
@@ -148,7 +148,7 @@ export class CollaborationUi {
           </div>
         `
             : `
-          <div class="element-preview-banner" style="border-left: 4px solid ${escapeHtml(el.color)};">
+          <div class="element-preview-banner" style="border-left: 4px solid ${escapeHtml(sanitizeCssColor(el.color, '#fef08a'))};">
             <strong>${escapeHtml(el.type.toUpperCase())}:</strong> ${escapeHtml(el.text ? el.text.slice(0, 60) : '(empty)')}
           </div>
 
@@ -162,7 +162,7 @@ export class CollaborationUi {
                 <div class="comment-card ${c.resolved ? 'resolved' : ''}">
                   <div class="comment-header">
                     <div class="comment-author">
-                      <span class="author-dot" style="background:${escapeHtml(c.authorColor)}"></span>
+                      <span class="author-dot" style="background:${escapeHtml(sanitizeCssColor(c.authorColor, '#3b82f6'))}"></span>
                       <strong>${escapeHtml(c.authorName)}</strong>
                     </div>
                     <div class="comment-meta">
@@ -183,7 +183,7 @@ export class CollaborationUi {
                         .map(
                           (r) => `
                         <div class="reply-item">
-                          <span class="author-dot" style="background:${escapeHtml(r.authorColor)}"></span>
+                          <span class="author-dot" style="background:${escapeHtml(sanitizeCssColor(r.authorColor, '#3b82f6'))}"></span>
                           <strong>${escapeHtml(r.authorName)}:</strong> <span>${escapeHtml(r.text)}</span>
                         </div>
                       `
@@ -240,7 +240,9 @@ export class CollaborationUi {
     container.querySelectorAll('.btn-send-reply').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cId = btn.getAttribute('data-comment-id');
-        const input = container.querySelector(`input[data-reply-to="${cId}"]`) as HTMLInputElement;
+        const input = btn
+          .closest('.reply-input-box')
+          ?.querySelector<HTMLInputElement>('input.input-reply');
         if (input && input.value.trim() && this.activeElementId && cId) {
           this.store.replyComment(this.activeElementId, cId, input.value.trim());
           input.value = '';
@@ -340,7 +342,7 @@ export class CollaborationUi {
               const totalVotes = Object.values(votesObj).reduce((a, b) => a + b, 0);
               const safeId = escapeHtml(el.id);
               return `
-              <div class="vote-item-card" style="border-left: 3px solid ${escapeHtml(el.color)}">
+              <div class="vote-item-card" style="border-left: 3px solid ${escapeHtml(sanitizeCssColor(el.color, '#fef08a'))}">
                 <div class="vote-item-text">${escapeHtml(el.text.slice(0, 50) || el.type)}</div>
                 <div class="vote-item-controls">
                   <span class="total-vote-tag">${totalVotes} total</span>
@@ -540,7 +542,7 @@ export class CollaborationUi {
                 <div class="event-icon">${this.getActionIcon(act.action)}</div>
                 <div class="event-details">
                   <div class="event-header">
-                    <span class="event-user" style="color:${escapeHtml(act.userColor)}">${escapeHtml(act.userName)}</span>
+                    <span class="event-user" style="color:${escapeHtml(sanitizeCssColor(act.userColor, '#3b82f6'))}">${escapeHtml(act.userName)}</span>
                     <span class="event-time">${new Date(act.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                   </div>
                   <div class="event-text">${escapeHtml(act.details)}</div>

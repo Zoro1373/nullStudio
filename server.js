@@ -13,7 +13,7 @@ const { setupWSConnection, setPersistence, getYDoc, docs } = require('y-websocke
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'dist');
-const FALLBACK_DIR = __dirname;
+const ROOT_PUBLIC_ALLOWLIST = new Set(['icon.svg', 'manifest.json']);
 const DATA_DIR = path.join(__dirname, 'data');
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
@@ -507,8 +507,8 @@ const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
-  '.ts': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webp': 'image/webp',
@@ -526,6 +526,54 @@ const ALLOWED_IMAGE_MIME_TYPES = {
   'image/jpeg': '.jpg',
   'image/gif': '.gif'
 };
+
+function detectImageSignature(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { mime: 'image/png', ext: '.png' };
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: '.jpg' };
+  }
+  // GIF: GIF87a or GIF89a
+  if (buffer.length >= 6) {
+    const hdr = buffer.subarray(0, 6).toString('ascii');
+    if (hdr === 'GIF87a' || hdr === 'GIF89a') {
+      return { mime: 'image/gif', ext: '.gif' };
+    }
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { mime: 'image/webp', ext: '.webp' };
+  }
+  return null;
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[ch]);
+}
 
 function readBinaryBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
@@ -638,7 +686,14 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Empty upload body' });
       }
 
-      const filename = `${crypto.randomUUID()}${ext}`;
+      const detected = detectImageSignature(buffer);
+      if (!detected || detected.mime !== contentType) {
+        return sendJson(res, 400, {
+          error: 'Upload binary signature does not match declared image MIME type'
+        });
+      }
+
+      const filename = `${crypto.randomUUID()}${detected.ext}`;
       const destPath = path.join(UPLOADS_DIR, filename);
       await fsPromises.writeFile(destPath, buffer);
 
@@ -1111,20 +1166,70 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 7. Static file serving (Dist first, fallback to root)
+  // 7. Static file serving (strictly confined to dist/ + explicit root public assets)
   let reqPath = pathname;
   if (reqPath === '/' || reqPath === '') reqPath = '/index.html';
 
-  const safePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
-  let filePath = path.join(PUBLIC_DIR, safePath);
-  if (!fs.existsSync(filePath)) {
-    filePath = path.join(FALLBACK_DIR, safePath);
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(reqPath);
+  } catch {
+    res.writeHead(400, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end('400 Bad Request');
+    return;
+  }
+
+  if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+    res.writeHead(400, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end('400 Bad Request');
+    return;
+  }
+
+  const relPath = decodedPath.replace(/^\/+/, '');
+  const segments = relPath.split('/').filter(Boolean);
+  const hasUnsafeSegment =
+    segments.length === 0 ||
+    segments.some((seg) => seg === '.' || seg === '..' || seg.startsWith('.'));
+
+  let filePath = null;
+  if (!hasUnsafeSegment) {
+    const resolvedPublicDir = path.resolve(PUBLIC_DIR);
+    const candidateDist = path.resolve(resolvedPublicDir, relPath);
+    if (candidateDist.startsWith(resolvedPublicDir + path.sep) && fs.existsSync(candidateDist)) {
+      filePath = candidateDist;
+    } else if (segments.length === 1 && ROOT_PUBLIC_ALLOWLIST.has(segments[0])) {
+      const resolvedRoot = path.resolve(__dirname);
+      const candidateRoot = path.resolve(resolvedRoot, segments[0]);
+      if (candidateRoot.startsWith(resolvedRoot + path.sep) && fs.existsSync(candidateRoot)) {
+        filePath = candidateRoot;
+      }
+    }
+  }
+
+  if (!filePath) {
+    res.writeHead(404, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY'
+    });
+    res.end(`<h3>404 Not Found</h3><p>${escapeHtml(decodedPath)}</p>`);
+    return;
   }
 
   fs.stat(filePath, (err, stats) => {
     if (err || !stats.isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<h3>404 Not Found</h3><p>${reqPath}</p>`);
+      res.writeHead(404, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY'
+      });
+      res.end(`<h3>404 Not Found</h3><p>${escapeHtml(decodedPath)}</p>`);
       return;
     }
 

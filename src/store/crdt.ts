@@ -3,6 +3,7 @@ import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebrtcProvider } from 'y-webrtc';
 import { nanoid } from 'nanoid';
+import { sanitizeImageUrl } from '../utils/sanitize';
 import {
   CanvasElement,
   ConnectionStatus,
@@ -493,9 +494,15 @@ export class CRDTStore {
   private validateImageUrl(url: unknown, elementType?: string): void {
     if (typeof url !== 'string') return;
     const trimmed = url.trim();
+    if (!trimmed) return;
     if (/^data:/i.test(trimmed) || /;base64,/i.test(trimmed)) {
       throw new Error(
         `[CRDTStore] Inline data/base64 image URLs are not allowed${elementType ? ` for "${elementType}"` : ''}. Upload via /api/upload instead.`
+      );
+    }
+    if (!sanitizeImageUrl(trimmed)) {
+      throw new Error(
+        `[CRDTStore] Disallowed or invalid image URL scheme${elementType ? ` for "${elementType}"` : ''}.`
       );
     }
   }
@@ -783,13 +790,9 @@ export class CRDTStore {
         if (src.get('borderStyle')) dup.set('borderStyle', src.get('borderStyle'));
         if (src.get('borderColor')) dup.set('borderColor', src.get('borderColor'));
         const srcImageUrl = src.get('imageUrl');
-        if (
-          typeof srcImageUrl === 'string' &&
-          srcImageUrl.trim().length > 0 &&
-          !/^data:/i.test(srcImageUrl.trim()) &&
-          !/;base64,/i.test(srcImageUrl)
-        ) {
-          dup.set('imageUrl', srcImageUrl);
+        const safeDupUrl = sanitizeImageUrl(srcImageUrl);
+        if (safeDupUrl) {
+          dup.set('imageUrl', safeDupUrl);
         }
 
         this.elements.set(newId, dup);

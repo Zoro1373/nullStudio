@@ -1,5 +1,5 @@
 import type { CanvasElement, ElementType } from '../types/canvas';
-import { escapeHtml } from '../utils/sanitize';
+import { escapeHtml, sanitizeCssColor } from '../utils/sanitize';
 import { CURATED_FONTS, matchCuratedFont } from '../utils/fonts';
 import { TEMPLATES_GALLERY } from '../templates/gallery';
 
@@ -244,7 +244,7 @@ export class StudioRail {
           new Set(tpl.nodes.map((n) => n.color).filter((c) => c && c !== '#1e293b'))
         ).slice(0, 4);
         const swatchesPreview = previewColors
-          .map((c) => `<span class="studio-template-swatch" style="background:${escapeHtml(c)};"></span>`)
+          .map((c) => `<span class="studio-template-swatch" style="background:${escapeHtml(sanitizeCssColor(c, '#fef08a'))};"></span>`)
           .join('');
         const linkSummary = tpl.connections.length > 0 ? ` · ${tpl.connections.length} links` : '';
         return `
@@ -275,7 +275,7 @@ export class StudioRail {
         type="button"
         class="studio-color-dot color-dot${s.hex === this.currentColor ? ' active' : ''}"
         data-color="${escapeHtml(s.hex)}"
-        style="background:${escapeHtml(s.hex)};"
+        style="background:${escapeHtml(sanitizeCssColor(s.hex, '#fef08a'))};"
         title="${escapeHtml(s.label)}"
         aria-label="${escapeHtml(s.label)}"
         aria-pressed="${s.hex === this.currentColor ? 'true' : 'false'}"

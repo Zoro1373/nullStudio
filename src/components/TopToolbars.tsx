@@ -51,6 +51,7 @@ import {
 import type { ConnectionStatus, ElementType, UserPresence } from '../types/canvas';
 import type { WorkflowRunResult } from '../workflow/engine';
 import { getTheme, onThemeChange } from '../utils/theme';
+import { sanitizeCssColor } from '../utils/sanitize';
 import { showConfirm } from './studioModal';
 import { cn } from '../lib/utils';
 
@@ -589,7 +590,7 @@ export function PrimaryMenubarRow() {
                 <span
                   key={`${u.name}-${idx}`}
                   className="header-avatar-chip"
-                  style={{ background: u.color || '#3b82f6' }}
+                  style={{ background: sanitizeCssColor(u.color, '#3b82f6') }}
                   title={u.name}
                 >
                   {(u.name || 'U').trim().charAt(0).toUpperCase()}

@@ -1,6 +1,7 @@
 import { SpatialGrid } from './spatialIndex';
 import { GpuStage } from './gpuStage';
 import { getTheme, onThemeChange } from '../utils/theme';
+import { sanitizeImageUrl } from '../utils/sanitize';
 import type {
   CanvasController,
   CanvasElement,
@@ -1111,23 +1112,27 @@ export class CanvasEngine implements CanvasController {
         this.drawElementText(el.text, s.x + 8, s.y + radius - 10, sw - 16, sh, el);
       }
     } else if (el.type === 'image' && el.imageUrl) {
-      let img = this.imageCache.get(el.imageUrl);
-      if (!img) {
+      const safeUrl = sanitizeImageUrl(el.imageUrl, {
+        allowBlob: true,
+        baseOrigin: typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+      });
+      let img = safeUrl ? this.imageCache.get(safeUrl) : undefined;
+      if (safeUrl && !img) {
         img = new Image();
-        img.src = el.imageUrl;
-        this.imageCache.set(el.imageUrl, img);
+        img.src = safeUrl;
+        this.imageCache.set(safeUrl, img);
       }
       this.ctx.beginPath();
       this.ctx.roundRect(s.x, s.y, sw, sh, 6);
       this.ctx.clip();
-      if (img.complete && img.naturalWidth > 0) {
+      if (img && img.complete && img.naturalWidth > 0) {
         this.ctx.drawImage(img, s.x, s.y, sw, sh);
       } else {
         this.ctx.fillStyle = '#1e293b';
         this.ctx.fillRect(s.x, s.y, sw, sh);
         this.ctx.fillStyle = '#94a3b8';
         this.ctx.font = '12px system-ui, sans-serif';
-        this.ctx.fillText('Loading image...', s.x + 12, s.y + 24);
+        this.ctx.fillText(safeUrl ? 'Loading image...' : 'Image unavailable', s.x + 12, s.y + 24);
       }
       this.ctx.lineWidth = strokeWidth;
       this.ctx.strokeStyle = strokeColor;
@@ -1311,10 +1316,7 @@ export class CanvasEngine implements CanvasController {
 
     if (!layout) {
       if (this.textLayoutCache.size > 4000) {
-        this.dirtyElementIds.clear();
-    this.visibleElementIds.clear();
-    this.connectorsByNode.clear();
-    this.textLayoutCache.clear();
+        this.textLayoutCache.clear();
       }
       const words = text.split(/\s+/);
       const lines: string[] = [];

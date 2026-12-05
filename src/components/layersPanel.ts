@@ -1,6 +1,6 @@
 import type { CRDTStore } from '../store/crdt';
 import type { CanvasElement } from '../types/canvas';
-import { escapeHtml } from '../utils/sanitize';
+import { escapeHtml, sanitizeCssColor } from '../utils/sanitize';
 
 export interface LayersPanelCallbacks {
   onSelectElement?: (id: string) => void;
@@ -106,7 +106,7 @@ export class LayersPanel {
         const typeIcon = this.getTypeIcon(el.type);
         const title = el.text ? el.text.slice(0, 32) : `Untitled ${el.type}`;
         const safeId = escapeHtml(el.id);
-        const safeColor = escapeHtml(el.color || '#fef08a');
+        const safeColor = escapeHtml(sanitizeCssColor(el.color, '#fef08a'));
         const safeTitleAttr = escapeHtml(el.text || el.type);
         const safeTitle = escapeHtml(title);
         return `

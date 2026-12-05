@@ -1,5 +1,5 @@
 import type { CanvasElement } from '../types/canvas';
-import { escapeHtml } from '../utils/sanitize';
+import { escapeHtml, sanitizeCssColor, sanitizeImageUrl } from '../utils/sanitize';
 
 export interface ExportJsonPayload {
   version: string;
@@ -379,13 +379,7 @@ function wrapTextLinesCtx(
 }
 
 function resolveFetchUrl(url: string, origin: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed || /^data:/i.test(trimmed) || /;base64,/i.test(trimmed)) return null;
-  try {
-    return new URL(trimmed, origin).href;
-  } catch {
-    return null;
-  }
+  return sanitizeImageUrl(url, { baseOrigin: origin });
 }
 
 async function fetchImageBitmaps(
@@ -747,7 +741,7 @@ function renderBoardSVG(elements: CanvasElement[], origin: string): string {
     const rawLabel = (frame.text || 'Frame').slice(0, 48);
     const label = escapeHtml(rawLabel);
     const opacityAttr = frame.opacity !== undefined && frame.opacity < 1 ? ` opacity="${frame.opacity}"` : '';
-    const strokeColor = escapeHtml(frame.borderColor || '#64748b');
+    const strokeColor = escapeHtml(sanitizeCssColor(frame.borderColor, '#64748b'));
     const tagW = Math.max(48, rawLabel.length * 7 + 16);
 
     parts.push(`  <g${opacityAttr}>`);
@@ -768,9 +762,12 @@ function renderBoardSVG(elements: CanvasElement[], origin: string): string {
     if (el.type === 'frame') continue;
     const w = el.width;
     const h = el.height;
-    const fill = escapeHtml(el.color || '#fef08a');
+    const fill = escapeHtml(sanitizeCssColor(el.color, '#fef08a'));
     const strokeWidth = el.borderWidth || (el.borderColor || el.borderStyle === 'dashed' ? 2 : 1.2);
-    const strokeColor = el.borderStyle === 'none' ? 'none' : escapeHtml(el.borderColor || 'rgba(15,23,42,0.18)');
+    const strokeColor =
+      el.borderStyle === 'none'
+        ? 'none'
+        : escapeHtml(sanitizeCssColor(el.borderColor, 'rgba(15,23,42,0.18)'));
     const dashAttr = el.borderStyle === 'dashed' ? ' stroke-dasharray="6 4"' : '';
     const opacityAttr = el.opacity !== undefined && el.opacity < 1 ? ` opacity="${el.opacity}"` : '';
     const cx = el.x + w / 2;
@@ -840,7 +837,7 @@ function renderBoardSVG(elements: CanvasElement[], origin: string): string {
   for (const conn of connectors) {
     const geom = computeConnectorGeometry(conn, byId);
     if (!geom) continue;
-    const color = escapeHtml(conn.color || '#60a5fa');
+    const color = escapeHtml(sanitizeCssColor(conn.color, '#60a5fa'));
     const dashAttr =
       geom.style === 'dashed'
         ? ' stroke-dasharray="8 6"'

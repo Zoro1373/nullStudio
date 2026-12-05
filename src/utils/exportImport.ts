@@ -1,6 +1,6 @@
 import type { CanvasElement } from '../types/canvas';
 import type { CRDTStore } from '../store/crdt';
-import { escapeHtml } from './sanitize';
+import { escapeCsvCell, escapeHtml, sanitizeCssColor, sanitizeImageUrl } from './sanitize';
 import type {
   ExportJsonPayload,
   ExportWorkerPayload,
@@ -121,11 +121,12 @@ export class ExportImportManager {
         const from = elements.find((e) => e.id === conn.fromId);
         const to = elements.find((e) => e.id === conn.toId);
         if (from && to) {
-          const x1 = from.x + from.width;
-          const y1 = from.y + from.height / 2;
-          const x2 = to.x;
-          const y2 = to.y + to.height / 2;
-          svg += `  <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${conn.color || '#60a5fa'}" stroke-width="2.5" />\n`;
+          const x1 = Number(from.x) + Number(from.width);
+          const y1 = Number(from.y) + Number(from.height) / 2;
+          const x2 = Number(to.x);
+          const y2 = Number(to.y) + Number(to.height) / 2;
+          const safeConnColor = escapeHtml(sanitizeCssColor(conn.color, '#60a5fa'));
+          svg += `  <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${safeConnColor}" stroke-width="2.5" />\n`;
         }
       });
 
@@ -134,14 +135,19 @@ export class ExportImportManager {
       .filter((e) => e.type !== 'connector')
       .forEach((el) => {
         const escaped = escapeHtml(el.text || '');
+        const safeFill = escapeHtml(sanitizeCssColor(el.color, '#fef08a'));
+        const x = Number(el.x) || 0;
+        const y = Number(el.y) || 0;
+        const w = Number(el.width) || 0;
+        const h = Number(el.height) || 0;
 
         if (el.type === 'circle') {
-          const r = el.width / 2;
-          svg += `  <circle cx="${el.x + r}" cy="${el.y + r}" r="${r}" fill="${el.color}" stroke="rgba(0,0,0,0.15)" stroke-width="1.5" />\n`;
+          const r = w / 2;
+          svg += `  <circle cx="${x + r}" cy="${y + r}" r="${r}" fill="${safeFill}" stroke="rgba(0,0,0,0.15)" stroke-width="1.5" />\n`;
         } else {
-          svg += `  <rect x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" rx="8" fill="${el.color}" stroke="rgba(0,0,0,0.15)" stroke-width="1.5" />\n`;
+          svg += `  <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${safeFill}" stroke="rgba(0,0,0,0.15)" stroke-width="1.5" />\n`;
         }
-        svg += `  <text x="${el.x + 16}" y="${el.y + 28}" fill="#0f172a" font-family="system-ui, sans-serif" font-size="14" font-weight="600">${escaped.slice(0, 30)}</text>\n`;
+        svg += `  <text x="${x + 16}" y="${y + 28}" fill="#0f172a" font-family="system-ui, sans-serif" font-size="14" font-weight="600">${escaped.slice(0, 30)}</text>\n`;
       });
 
     svg += `</svg>`;
@@ -219,12 +225,6 @@ export class ExportImportManager {
         return { success: false, importedCount: 0, error: 'Invalid file format: missing elements array' };
       }
 
-      const isDisallowedImageUrl = (val: unknown): boolean => {
-        if (typeof val !== 'string') return false;
-        const trimmed = val.trim();
-        return /^data:/i.test(trimmed) || /;base64,/i.test(trimmed);
-      };
-
       const activeElements = data.elements.filter(
         (el: any) => el && typeof el === 'object' && !el.deleted
       );
@@ -244,16 +244,20 @@ export class ExportImportManager {
         // Pass 1: Import all non-connector elements first and record oldId -> newId
         for (const el of nonConnectors) {
           const rawImageUrl = el.imageUrl ?? el.src;
-          let safeImageUrl: string | undefined = typeof el.imageUrl === 'string' ? el.imageUrl : undefined;
+          let safeImageUrl: string | undefined;
 
-          if (isDisallowedImageUrl(rawImageUrl)) {
-            console.warn(
-              `[ExportImportManager] Skipping disallowed data/base64 image URL on element "${el.id || '(unknown)'}".`
-            );
-            if (el.type === 'image') {
-              continue;
+          if (rawImageUrl !== undefined && rawImageUrl !== null && String(rawImageUrl).trim() !== '') {
+            const sanitized = sanitizeImageUrl(rawImageUrl);
+            if (!sanitized) {
+              console.warn(
+                `[ExportImportManager] Skipping disallowed image URL on element "${el.id || '(unknown)'}".`
+              );
+              if (el.type === 'image') {
+                continue;
+              }
+            } else {
+              safeImageUrl = sanitized;
             }
-            safeImageUrl = undefined;
           }
 
           let mappedGroupId: string | undefined;
@@ -311,9 +315,15 @@ export class ExportImportManager {
             continue;
           }
 
-          if (isDisallowedImageUrl(conn.imageUrl ?? conn.src)) {
+          const rawConnUrl = conn.imageUrl ?? conn.src;
+          if (
+            rawConnUrl !== undefined &&
+            rawConnUrl !== null &&
+            String(rawConnUrl).trim() !== '' &&
+            !sanitizeImageUrl(rawConnUrl)
+          ) {
             console.warn(
-              `[ExportImportManager] Stripping disallowed data/base64 image URL on connector "${conn.id || '(unknown)'}".`
+              `[ExportImportManager] Stripping disallowed image URL on connector "${conn.id || '(unknown)'}".`
             );
           }
 
@@ -360,13 +370,17 @@ export class ExportImportManager {
     let csv = 'ID,Title,Assignee,Priority,Status,DueDate,Completed,Color,X,Y\n';
 
     tasks.forEach((t) => {
-      const title = `"${(t.task?.title || t.text).replace(/"/g, '""')}"`;
-      const assignee = `"${t.task?.assignee || 'Unassigned'}"`;
-      const priority = t.task?.priority || 'medium';
-      const status = t.task?.status || 'todo';
-      const dueDate = t.task?.dueDate || '';
+      const id = escapeCsvCell(t.id);
+      const title = escapeCsvCell(t.task?.title || t.text);
+      const assignee = escapeCsvCell(t.task?.assignee || 'Unassigned');
+      const priority = escapeCsvCell(t.task?.priority || 'medium');
+      const status = escapeCsvCell(t.task?.status || 'todo');
+      const dueDate = escapeCsvCell(t.task?.dueDate || '');
       const completed = t.task?.completed ? 'true' : 'false';
-      csv += `${t.id},${title},${assignee},${priority},${status},${dueDate},${completed},${t.color},${t.x},${t.y}\n`;
+      const color = escapeCsvCell(sanitizeCssColor(t.color, '#fef08a'));
+      const x = Number.isFinite(Number(t.x)) ? String(Number(t.x)) : '0';
+      const y = Number.isFinite(Number(t.y)) ? String(Number(t.y)) : '0';
+      csv += `${id},${title},${assignee},${priority},${status},${dueDate},${completed},${color},${x},${y}\n`;
     });
 
     return csv;

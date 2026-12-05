@@ -1,7 +1,7 @@
 import type { CRDTStore } from '../store/crdt';
 import type { CanvasElement, ConnectorStyle, ConnectorType } from '../types/canvas';
 import { CURATED_FONTS, matchCuratedFont } from '../utils/fonts';
-import { escapeHtml } from '../utils/sanitize';
+import { escapeHtml, sanitizeCssColor } from '../utils/sanitize';
 
 export interface PropertyInspectorCallbacks {
   onDuplicateSelected: () => void;
@@ -204,7 +204,8 @@ export class PropertyInspector {
     const activeColor = (primary.color || '#fef08a').toLowerCase();
     const colorDotsHtml = FILL_SWATCHES.map((hex) => {
       const isActive = activeColor === hex.toLowerCase();
-      return `<button type="button" class="insp-color-dot${isActive ? ' active' : ''}" data-prop-color="${escapeHtml(hex)}" style="background:${escapeHtml(hex)};" title="Set color ${escapeHtml(hex)}" aria-label="Color ${escapeHtml(hex)}"></button>`;
+      const safeHex = sanitizeCssColor(hex, '#fef08a');
+      return `<button type="button" class="insp-color-dot${isActive ? ' active' : ''}" data-prop-color="${escapeHtml(safeHex)}" style="background:${escapeHtml(safeHex)};" title="Set color ${escapeHtml(safeHex)}" aria-label="Color ${escapeHtml(safeHex)}"></button>`;
     }).join('');
     parts.push(`
       <div class="inspector-group" data-insp-group="color">
@@ -260,7 +261,8 @@ export class PropertyInspector {
 
       const borderDotsHtml = BORDER_SWATCHES.map((b) => {
         const isActive = curBorderColor === b.value.toLowerCase();
-        return `<button type="button" class="insp-color-dot insp-border-dot${isActive ? ' active' : ''}" data-prop-border-color="${escapeHtml(b.value)}" style="background:${escapeHtml(b.preview)};" title="${escapeHtml(b.label)}" aria-label="Border ${escapeHtml(b.label)}"></button>`;
+        const safePreview = sanitizeCssColor(b.preview, '#000000');
+        return `<button type="button" class="insp-color-dot insp-border-dot${isActive ? ' active' : ''}" data-prop-border-color="${escapeHtml(b.value)}" style="background:${escapeHtml(safePreview)};" title="${escapeHtml(b.label)}" aria-label="Border ${escapeHtml(b.label)}"></button>`;
       }).join('');
 
       parts.push(`
