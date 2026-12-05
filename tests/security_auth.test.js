@@ -37,6 +37,9 @@ async function startTestServer(port, extraEnv = {}) {
   if (extraEnv.seedRooms) {
     fs.writeFileSync(path.join(dataRoot, 'rooms.json'), JSON.stringify(extraEnv.seedRooms, null, 2));
   }
+  if (extraEnv.seedSessions) {
+    fs.writeFileSync(path.join(dataRoot, 'sessions.json'), JSON.stringify(extraEnv.seedSessions, null, 2));
+  }
 
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: ROOT_DIR,
@@ -47,7 +50,8 @@ async function startTestServer(port, extraEnv = {}) {
       ADMIN_KEY: extraEnv.ADMIN_KEY !== undefined ? extraEnv.ADMIN_KEY : ADMIN_KEY,
       DATA_ROOT: dataRoot,
       UPLOADS_DIR: uploadsRoot,
-      ...(extraEnv.NODE_ENV ? { NODE_ENV: extraEnv.NODE_ENV } : {})
+      ...(extraEnv.NODE_ENV ? { NODE_ENV: extraEnv.NODE_ENV } : {}),
+      ...(extraEnv.env || {})
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -554,8 +558,348 @@ async function run() {
     assert.strictEqual(missingOriginWsStatus, 403);
     console.log('  ✓ Cross-origin HTTP/CORS & invalid/missing WS Origin headers strictly blocked');
 
+    // ------------------------------------------------------------------
+    // 9. Room-scoped upload authorization & guest integrations restriction
+    // ------------------------------------------------------------------
+    console.log('▶ 9. Room-scoped uploads (owner/editor/viewer allow, stranger 403) & guest integrations block');
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const uploadAsOwner = await fetch(`${srv.baseUrl}/api/upload?roomId=board-v1-rooma`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', Cookie: owner.cookie, Origin: srv.origin },
+      body: pngBytes
+    });
+    assert.strictEqual(uploadAsOwner.status, 201, 'Owner should upload cleanly to own room without admin key');
+    const uploadData = await uploadAsOwner.json();
+    assert.match(uploadData.url, /^\/uploads\/[a-f0-9-]+\.png$/);
+
+    // Owner and viewer of Room A can load the image; unauthenticated (401) and Room A non-member (403) cannot
+    assert.strictEqual((await fetch(`${srv.baseUrl}${uploadData.url}`, { headers: { Cookie: owner.cookie } })).status, 200);
+    assert.strictEqual((await fetch(`${srv.baseUrl}${uploadData.url}`, { headers: { Cookie: viewer.cookie } })).status, 200);
+    assert.strictEqual((await fetch(`${srv.baseUrl}${uploadData.url}`)).status, 401);
+    assert.strictEqual((await fetch(`${srv.baseUrl}${uploadData.url}`, { headers: { Cookie: stranger.cookie } })).status, 403);
+
+    // Guest creates their own room, then tries /api/integrations/* -> must be blocked (403)
+    const guestSess = await createUserSession(srv);
+    const guestRoomRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: guestSess.cookie, Origin: srv.origin },
+      body: JSON.stringify({ roomId: 'board-v1-guestown', name: 'Guest Own Room' })
+    });
+    assert.strictEqual(guestRoomRes.status, 201);
+    const guestExec = await fetch(`${srv.baseUrl}/api/integrations/execute-http`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: guestSess.cookie, Origin: srv.origin },
+      body: JSON.stringify({ roomId: 'board-v1-guestown', url: 'https://example.com', method: 'GET' })
+    });
+    assert.strictEqual(guestExec.status, 403, 'Guest must not abuse /api/integrations/execute-http even on own room');
+    const guestNotify = await fetch(`${srv.baseUrl}/api/integrations/notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: guestSess.cookie, Origin: srv.origin },
+      body: JSON.stringify({ webhookUrl: 'https://example.com/hook', message: 'hi' })
+    });
+    assert.strictEqual(guestNotify.status, 403, 'Guest must not abuse /api/integrations/notify');
+    console.log('  ✓ Room-scoped media authorization & admin-gated integrations verified');
+
+    // ------------------------------------------------------------------
+    // 10. Security Headers & CSP (SEC-08)
+    // ------------------------------------------------------------------
+    console.log('▶ 10. Security headers & CSP enforcement');
+    const secProdSrv = await startTestServer(3594, { NODE_ENV: 'production' });
+    try {
+      const hdrRes = await fetch(`${secProdSrv.baseUrl}/api/health`);
+      assert.strictEqual(hdrRes.status, 200);
+      const csp = hdrRes.headers.get('content-security-policy') || '';
+      assert.match(csp, /default-src 'self'/);
+      assert.match(csp, /frame-ancestors 'none'/);
+      assert.match(csp, /object-src 'none'/);
+      assert.strictEqual(csp.includes('unsafe-eval'), false, 'CSP must not allow unsafe-eval');
+      const scriptSrcMatch = csp.match(/script-src\s+([^;]+)/);
+      assert.ok(scriptSrcMatch && !scriptSrcMatch[1].includes('unsafe-inline'), 'script-src must not allow unsafe-inline');
+      assert.strictEqual(hdrRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.strictEqual(hdrRes.headers.get('x-frame-options'), 'DENY');
+      assert.strictEqual(hdrRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+      assert.ok(hdrRes.headers.get('permissions-policy'), 'Permissions-Policy header required');
+      assert.match(hdrRes.headers.get('strict-transport-security') || '', /max-age=31536000/);
+    } finally {
+      await secProdSrv.stop();
+    }
+    console.log('  ✓ CSP, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, and HSTS verified');
+
+    // ------------------------------------------------------------------
+    // 11. CSRF blocking on all state-changing methods (POST, PUT, PATCH, DELETE)
+    // ------------------------------------------------------------------
+    console.log('▶ 11. CSRF blocking on state-changing HTTP routes');
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const crossOrigin = await fetch(`${srv.baseUrl}/api/rooms`, {
+        method,
+        headers: { Origin: 'https://evil.example', Cookie: owner.cookie }
+      });
+      assert.strictEqual(crossOrigin.status, 403, `${method} cross-origin Origin must fail 403`);
+
+      const crossReferer = await fetch(`${srv.baseUrl}/api/rooms`, {
+        method,
+        headers: { Referer: 'https://evil.example/attack.html', Cookie: owner.cookie }
+      });
+      assert.strictEqual(crossReferer.status, 403, `${method} cross-origin Referer must fail 403`);
+
+      const crossSiteFetch = await fetch(`${srv.baseUrl}/api/rooms`, {
+        method,
+        headers: { 'Sec-Fetch-Site': 'cross-site', Origin: srv.origin, Cookie: owner.cookie }
+      });
+      assert.strictEqual(crossSiteFetch.status, 403, `${method} Sec-Fetch-Site: cross-site must fail 403`);
+
+      const missingOriginCookie = await fetch(`${srv.baseUrl}/api/rooms`, {
+        method,
+        headers: { Cookie: owner.cookie }
+      });
+      assert.strictEqual(missingOriginCookie.status, 403, `${method} with session cookie and no Origin/Referer must fail 403`);
+    }
+    console.log('  ✓ State-changing methods (POST/PUT/PATCH/DELETE) strictly block CSRF vectors');
+
+    // ------------------------------------------------------------------
+    // 12. Expired session pruning from data/sessions.json
+    // ------------------------------------------------------------------
+    console.log('▶ 12. Expired sessions pruned from data/sessions.json');
+    const pruneSrv = await startTestServer(3595, {
+      seedSessions: {
+        expired_sid_1: {
+          sid: 'expired_sid_1',
+          sub: 'usr_expired',
+          isAdmin: false,
+          grants: {},
+          createdAt: Date.now() - 100000,
+          expiresAt: Date.now() - 5000
+        }
+      }
+    });
+    try {
+      await createUserSession(pruneSrv);
+      const savedSessions = JSON.parse(fs.readFileSync(path.join(pruneSrv.dataRoot, 'sessions.json'), 'utf8'));
+      assert.strictEqual(Boolean(savedSessions.expired_sid_1), false, 'Expired sessions must be pruned from sessions.json');
+    } finally {
+      await pruneSrv.stop();
+    }
+    console.log('  ✓ Expired sessions automatically pruned from sessions.json');
+
+    // ------------------------------------------------------------------
+    // 13. Configurable rate limiting (429 + Retry-After, ignores X-Forwarded-For by default)
+    // ------------------------------------------------------------------
+    console.log('▶ 13. Rate limiting (429 + Retry-After) & untrusted X-Forwarded-For ignored');
+    const rlSrv = await startTestServer(3596, {
+      env: {
+        RATE_LIMIT_WINDOW_MS: '60000',
+        RATE_LIMIT_AUTH_ADMIN_MAX: '2',
+        RATE_LIMIT_WS_MAX: '2'
+      }
+    });
+    try {
+      const rlOwner = await createUserSession(rlSrv);
+      const rlRoom = await fetch(`${rlSrv.baseUrl}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: rlOwner.cookie, Origin: rlSrv.origin },
+        body: JSON.stringify({ roomId: 'board-v1-rltest', name: 'RL Test' })
+      });
+      assert.strictEqual(rlRoom.status, 201);
+
+      for (let i = 0; i < 2; i++) {
+        const r = await fetch(`${rlSrv.baseUrl}/api/auth/admin`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: rlSrv.origin,
+            'X-Forwarded-For': `198.51.100.${i + 10}`
+          },
+          body: JSON.stringify({ adminKey: 'wrong-key' })
+        });
+        assert.strictEqual(r.status, 403);
+      }
+      const blockedAdmin = await fetch(`${rlSrv.baseUrl}/api/auth/admin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: rlSrv.origin,
+          'X-Forwarded-For': '203.0.113.99'
+        },
+        body: JSON.stringify({ adminKey: 'wrong-key' })
+      });
+      assert.strictEqual(blockedAdmin.status, 429, '3rd request must trigger 429 despite spoofed X-Forwarded-For');
+      assert.ok(Number(blockedAdmin.headers.get('retry-after')) >= 1, '429 response must include Retry-After header');
+
+      // WS upgrade rate limit
+      for (let i = 0; i < 2; i++) {
+        await new Promise((resolve) => {
+          const ws = new WebSocket(`${rlSrv.wsBaseUrl}/board-v1-rltest`, {
+            headers: { Cookie: rlOwner.cookie, Origin: rlSrv.origin }
+          });
+          ws.once('open', () => { ws.close(); resolve(); });
+          ws.once('error', resolve);
+        });
+      }
+      const wsLimited = await new Promise((resolve) => {
+        const ws = new WebSocket(`${rlSrv.wsBaseUrl}/board-v1-rltest`, {
+          headers: { Cookie: rlOwner.cookie, Origin: rlSrv.origin, 'X-Forwarded-For': '203.0.113.77' }
+        });
+        ws.on('unexpected-response', (_r, res) => resolve({ status: res.statusCode, retryAfter: res.headers['retry-after'] }));
+        ws.on('open', () => { ws.close(); resolve({ status: 200 }); });
+        ws.on('error', () => {});
+      });
+      assert.strictEqual(wsLimited.status, 429);
+      assert.ok(Number(wsLimited.retryAfter) >= 1);
+    } finally {
+      await rlSrv.stop();
+    }
+    console.log('  ✓ HTTP & WS rate limits return 429 with Retry-After and ignore spoofed X-Forwarded-For');
+
+    // ------------------------------------------------------------------
+    // 14. Strict room ID & path traversal validation on HTTP & WebSocket
+    // ------------------------------------------------------------------
+    console.log('▶ 14. Invalid and traversal room IDs rejected (HTTP & WS)');
+    const http = require('http');
+    for (const rawBadPath of ['/api/rooms/..', '/api/rooms/a/../b']) {
+      const rawStatus = await new Promise((resolve, reject) => {
+        const req = http.request(
+          { hostname: '127.0.0.1', port: 3592, path: rawBadPath, method: 'GET', headers: { Cookie: owner.cookie } },
+          (res) => { res.resume(); resolve(res.statusCode); }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      assert.strictEqual(rawStatus, 400, `Raw GET ${rawBadPath} must fail 400`);
+    }
+
+    for (const badId of ['..', 'a/../b', 'a%2fb', 'room$bad', 'x'.repeat(85)]) {
+      const rPost = await fetch(`${srv.baseUrl}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: srv.origin },
+        body: JSON.stringify({ roomId: badId })
+      });
+      assert.strictEqual(rPost.status, 400, `POST /api/rooms with bad roomId "${badId}" must fail 400`);
+
+      const encodedGetId = badId === '..' ? '..%2f' : encodeURIComponent(badId);
+      const rGet = await fetch(`${srv.baseUrl}/api/rooms/${encodedGetId}`, {
+        headers: { Cookie: owner.cookie }
+      });
+      assert.strictEqual(rGet.status, 400, `GET /api/rooms/${encodedGetId} must fail 400`);
+
+      const wsBadStatus = await new Promise((resolve) => {
+        const ws = new WebSocket(`${srv.wsBaseUrl}/${encodeURIComponent(badId)}`, {
+          headers: { Cookie: owner.cookie, Origin: srv.origin }
+        });
+        ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
+        ws.on('open', () => { ws.close(); resolve(200); });
+        ws.on('error', () => {});
+      });
+      assert.strictEqual(wsBadStatus, 400, `WS upgrade with bad roomId "${badId}" must fail 400`);
+    }
+    console.log('  ✓ Invalid and traversal room IDs strictly rejected with 400 on HTTP & WS');
+
+    // ------------------------------------------------------------------
+    // 15. Oversized bodies (413) & malformed/oversized backup validation
+    // ------------------------------------------------------------------
+    console.log('▶ 15. Oversized bodies (413) & strict backup payload validation');
+    const hugeJson = JSON.stringify({ name: 'A'.repeat(80 * 1024) });
+    const hugeRoomRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: srv.origin },
+      body: hugeJson
+    });
+    assert.strictEqual(hugeRoomRes.status, 413, 'Oversized JSON body on /api/rooms must return 413');
+
+    const badBackupCases = [
+      { snapshotBase64: 'not-valid-base64!!!' },
+      { snapshotBase64: Buffer.from('not-a-valid-yjs-update').toString('base64') },
+      { snapshotBase64: 'AAAA', extraField: 'disallowed' }
+    ];
+    for (const payload of badBackupCases) {
+      const bRes = await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma/backup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: srv.origin },
+        body: JSON.stringify(payload)
+      });
+      assert.strictEqual(bRes.status, 400, `Malformed backup payload ${JSON.stringify(payload)} must return 400`);
+    }
+    const protoRes = await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma/backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: srv.origin },
+      body: '{"snapshotBase64":"AAAA","__proto__":{"polluted":true}}'
+    });
+    assert.strictEqual(protoRes.status, 400, 'Prototype pollution key in backup JSON must be rejected');
+
+    const hugeBackupRes = await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma/backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: srv.origin },
+      body: JSON.stringify({ snapshotBase64: 'A'.repeat(2100 * 1024) })
+    });
+    assert.strictEqual(hugeBackupRes.status, 413, 'Oversized backup payload must return 413');
+    console.log('  ✓ Oversized JSON/backup payloads return 413 and malformed backups fail 400');
+
+    // ------------------------------------------------------------------
+    // 16. WebRTC room secret + cross-room signaling enforcement & safe errors
+    // ------------------------------------------------------------------
+    console.log('▶ 16. WebRTC room-scoped signaling security & safe error responses');
+    const crdtSource = fs.readFileSync(path.join(ROOT_DIR, 'src/store/crdt.ts'), 'utf8');
+    assert.strictEqual(crdtSource.includes('signaling.yjs.dev'), false, 'Public unauthenticated signaling servers must not be used');
+    const roomMetaRes = await (await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma`, { headers: { Cookie: owner.cookie } })).json();
+    assert.strictEqual(roomMetaRes.room.webrtcSecret, undefined, 'Room listing/get must never expose webrtcSecret');
+
+    assert.strictEqual((await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma/webrtc-config`)).status, 401);
+    assert.strictEqual((await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma/webrtc-config`, { headers: { Cookie: guestSess.cookie } })).status, 403);
+
+    const rtcCfgRes = await fetch(`${srv.baseUrl}/api/rooms/board-v1-rooma/webrtc-config`, {
+      headers: { Cookie: owner.cookie }
+    });
+    assert.strictEqual(rtcCfgRes.status, 200);
+    const rtcCfg = await rtcCfgRes.json();
+    assert.ok(typeof rtcCfg.webrtcSecret === 'string' && rtcCfg.webrtcSecret.length >= 32);
+
+    // Wrong secret or unauthorized guest rejected on WebRTC signaling WS
+    const badRtcSecretStatus = await new Promise((resolve) => {
+      const ws = new WebSocket(`${srv.wsBaseUrl}/webrtc-signal/board-v1-rooma?secret=wrongsecret`, {
+        headers: { Cookie: owner.cookie, Origin: srv.origin }
+      });
+      ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
+      ws.on('open', () => { ws.close(); resolve(200); });
+      ws.on('error', () => {});
+    });
+    assert.strictEqual(badRtcSecretStatus, 403);
+
+    const unauthRtcStatus = await new Promise((resolve) => {
+      const ws = new WebSocket(`${srv.wsBaseUrl}${rtcCfg.signalingPath}?secret=${encodeURIComponent(rtcCfg.webrtcSecret)}`, {
+        headers: { Cookie: guestSess.cookie, Origin: srv.origin }
+      });
+      ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
+      ws.on('open', () => { ws.close(); resolve(200); });
+      ws.on('error', () => {});
+    });
+    assert.strictEqual(unauthRtcStatus, 403);
+
+    // Authorized socket attempting cross-room subscribe/publish is closed with 4403
+    const validRtcWs = new WebSocket(`${srv.wsBaseUrl}${rtcCfg.signalingPath}?secret=${encodeURIComponent(rtcCfg.webrtcSecret)}`, {
+      headers: { Cookie: owner.cookie, Origin: srv.origin }
+    });
+    await new Promise((r) => validRtcWs.once('open', r));
+    const crossRoomCloseCode = await new Promise((resolve) => {
+      validRtcWs.once('close', (code) => resolve(code));
+      validRtcWs.send(JSON.stringify({ type: 'subscribe', topics: ['board-v1-roomb'] }));
+    });
+    assert.strictEqual(crossRoomCloseCode, 4403, 'Cross-room WebRTC signaling subscribe must close with 4403');
+
+    // Safe error response audit: no stack traces or local file paths leaked
+    const malformedJsonRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: srv.origin },
+      body: '{invalid-json'
+    });
+    const malformedText = await malformedJsonRes.text();
+    assert.strictEqual(malformedJsonRes.status, 400);
+    assert.strictEqual(malformedText.includes('server.js'), false);
+    assert.strictEqual(malformedText.includes(ROOT_DIR), false);
+    assert.strictEqual(malformedText.includes(srv.tempRoot), false);
+    assert.strictEqual(/\bat\s+\S+\s*\(/.test(malformedText), false, 'Error responses must never leak stack traces');
+    console.log('  ✓ WebRTC room-secret & cross-room signaling enforcement + safe errors verified');
+
     console.log('\n================================================================');
-    console.log('🎉 ALL SECURITY AUTH & AUTHORIZATION TESTS PASSED (8/8 GROUPS)!');
+    console.log('🎉 ALL SECURITY AUTH & AUTHORIZATION TESTS PASSED (16/16 GROUPS)!');
     console.log('================================================================\n');
   } finally {
     await srv.stop();

@@ -680,7 +680,7 @@ export class DashboardView {
     const mode = panel.getAttribute('data-carousel-mode');
     const q = this.searchQuery.trim().toLowerCase();
 
-    let items: TiltedCarouselItem[] = [];
+    let items: TiltedCarouselItem[];
     if (mode === 'templates') {
       const keys = Object.keys(TEMPLATES_GALLERY).filter((k) => {
         const t = TEMPLATES_GALLERY[k];

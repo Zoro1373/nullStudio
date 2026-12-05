@@ -185,6 +185,7 @@ async function runServerConcurrencyTest() {
       ...process.env,
       PORT: String(TEST_PORT),
       SESSION_SECRET: 'benchmark-strong-session-secret-0123456789abcdef',
+      RATE_LIMIT_WS_MAX: '2000',
       DATA_ROOT: path.join(tempData, 'data'),
       UPLOADS_DIR: path.join(tempData, 'uploads')
     },

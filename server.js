@@ -27,6 +27,19 @@ const {
   normalizeCanonicalRoomId,
   migrateLegacyRoomsStore
 } = require('./lib/roomAuth');
+const {
+  loadRateLimitConfig,
+  getClientIp,
+  createRateLimiter
+} = require('./lib/rateLimiter');
+const {
+  HttpPayloadError,
+  getSecurityHeaders,
+  validateCsrfAndOrigin,
+  readJsonBody,
+  isPlainObject,
+  validateBackupPayload
+} = require('./lib/requestSecurity');
 
 loadDotEnvIfPresent(__dirname);
 
@@ -47,8 +60,17 @@ const BACKUPS_DIR = process.env.BACKUPS_DIR ? path.resolve(process.env.BACKUPS_D
 const UPLOADS_DIR = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : path.join(__dirname, 'uploads');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const UPLOADS_INDEX_FILE = path.join(DATA_DIR, 'uploads.json');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_AUTH_JSON_BYTES = 64 * 1024; // 64 KB
+const MAX_INTEGRATION_JSON_BYTES = 256 * 1024; // 256 KB
+const MAX_AI_JSON_BYTES = 1024 * 1024; // 1 MB
+const MAX_BACKUP_JSON_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_BACKUP_BINARY_BYTES = 1536 * 1024; // 1.5 MB
 const MAX_UPSTREAM_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+const rateLimitConfig = loadRateLimitConfig(process.env);
+const rateLimiter = createRateLimiter({ windowMs: rateLimitConfig.windowMs, maxEntries: 10000 });
 
 // Tombstones for explicitly deleted rooms to reject late WS reconnects or disk rewrites
 const deletedRooms = new Set();
@@ -110,7 +132,7 @@ function parseIpv6ToHextets(ip) {
   if (dblIdx !== -1 && clean.indexOf('::', dblIdx + 2) !== -1) return null;
 
   const targetLen = embeddedIpv4Hextets ? 6 : 8;
-  let hextets = [];
+  let hextets;
 
   if (dblIdx !== -1) {
     const leftRaw = clean.slice(0, dblIdx);
@@ -231,7 +253,8 @@ async function resolveAndPinUrl(rawUrl) {
     try {
       records = await dns.promises.lookup(hostname, { all: true, verbatim: true });
     } catch (err) {
-      const lookupErr = new Error(`DNS resolution failed for "${hostname}": ${err.message}`);
+      console.warn(`[ssrf] DNS lookup failed for "${hostname}":`, err && err.message ? err.message : err);
+      const lookupErr = new Error('DNS resolution failed for target host');
       lookupErr.statusCode = 502;
       throw lookupErr;
     }
@@ -398,6 +421,26 @@ function saveRoomsMetadata() {
 
 // Server-side Session & Room Grant Store (keyed by signed cookie sid)
 let sessionsStore = {};
+function pruneExpiredSessions(now = Date.now()) {
+  let pruned = 0;
+  for (const [sid, s] of Object.entries(sessionsStore)) {
+    if (!s || typeof s.expiresAt !== 'number' || s.expiresAt <= now) {
+      delete sessionsStore[sid];
+      pruned++;
+      continue;
+    }
+    if (s.grants && typeof s.grants === 'object') {
+      for (const [rk, grant] of Object.entries(s.grants)) {
+        if (!grant || typeof grant.expiresAt !== 'number' || grant.expiresAt <= now) {
+          delete s.grants[rk];
+          pruned++;
+        }
+      }
+    }
+  }
+  return pruned;
+}
+
 if (fs.existsSync(SESSIONS_FILE)) {
   try {
     const rawSess = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
@@ -416,6 +459,7 @@ if (fs.existsSync(SESSIONS_FILE)) {
 
 function saveSessionsStore() {
   try {
+    pruneExpiredSessions();
     const tmpPath = `${SESSIONS_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmpPath, JSON.stringify(sessionsStore, null, 2), 'utf8');
     fs.renameSync(tmpPath, SESSIONS_FILE);
@@ -424,8 +468,42 @@ function saveSessionsStore() {
   }
 }
 
-// Active WebSocket connection registry per canonical roomId (enables immediate disconnect on revoke/delete)
+pruneExpiredSessions();
+const sessionPruneTimer = setInterval(() => {
+  if (pruneExpiredSessions() > 0) {
+    saveSessionsStore();
+  }
+}, 10 * 60 * 1000);
+if (typeof sessionPruneTimer.unref === 'function') {
+  sessionPruneTimer.unref();
+}
+
+// Room-scoped Upload Ownership Index (filename -> { roomId, uploadedBy, createdAt })
+let uploadsMetadata = {};
+if (fs.existsSync(UPLOADS_INDEX_FILE)) {
+  try {
+    const rawUploads = JSON.parse(fs.readFileSync(UPLOADS_INDEX_FILE, 'utf8'));
+    if (rawUploads && typeof rawUploads === 'object' && !Array.isArray(rawUploads)) {
+      uploadsMetadata = rawUploads;
+    }
+  } catch {
+    uploadsMetadata = {};
+  }
+}
+
+function saveUploadsMetadata() {
+  try {
+    const tmpPath = `${UPLOADS_INDEX_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(uploadsMetadata, null, 2), 'utf8');
+    fs.renameSync(tmpPath, UPLOADS_INDEX_FILE);
+  } catch (e) {
+    console.error('Failed to save uploads metadata:', e);
+  }
+}
+
+// Active WebSocket connection registries per canonical roomId (Yjs + WebRTC signaling)
 const activeRoomSockets = new Map(); // canonicalRoomId -> Set<WebSocket>
+const activeWebrtcRoomSockets = new Map(); // canonicalRoomId -> Set<WebSocket>
 
 function registerRoomSocket(canonicalRoomId, ws) {
   if (!activeRoomSockets.has(canonicalRoomId)) {
@@ -440,6 +518,31 @@ function unregisterRoomSocket(canonicalRoomId, ws) {
     set.delete(ws);
     if (set.size === 0) activeRoomSockets.delete(canonicalRoomId);
   }
+}
+
+function registerWebrtcSocket(canonicalRoomId, ws) {
+  if (!activeWebrtcRoomSockets.has(canonicalRoomId)) {
+    activeWebrtcRoomSockets.set(canonicalRoomId, new Set());
+  }
+  activeWebrtcRoomSockets.get(canonicalRoomId).add(ws);
+}
+
+function unregisterWebrtcSocket(canonicalRoomId, ws) {
+  const set = activeWebrtcRoomSockets.get(canonicalRoomId);
+  if (set) {
+    set.delete(ws);
+    if (set.size === 0) activeWebrtcRoomSockets.delete(canonicalRoomId);
+  }
+}
+
+function ensureRoomWebrtcSecret(roomKey) {
+  const room = roomsMetadata[roomKey];
+  if (!room) return null;
+  if (typeof room.webrtcSecret !== 'string' || room.webrtcSecret.length < 32) {
+    room.webrtcSecret = crypto.randomBytes(32).toString('hex');
+    saveRoomsMetadata();
+  }
+  return room.webrtcSecret;
 }
 
 function resolveExistingRoomKey(rawId) {
@@ -590,17 +693,10 @@ function sanitizeRoomForClient(roomKey, meta, role) {
 // Durable Non-Blocking Server-Side Persistence for Yjs Documents (batched async I/O for 1,000+ concurrent clients)
 const filePersistence = {
   bindState: async (docName, ydoc) => {
-    if (deletedRooms.has(docName) || ydoc._deleted) return;
-    const safeName = docName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const resolvedDir = path.resolve(BACKUPS_DIR);
-    const snapshotPath = path.resolve(resolvedDir, `${safeName}_snapshot.bin`);
-    const journalPath = path.resolve(resolvedDir, `${safeName}_journal.bin`);
-    if (
-      !snapshotPath.startsWith(resolvedDir + path.sep) ||
-      !journalPath.startsWith(resolvedDir + path.sep)
-    ) {
-      return;
-    }
+    if (!isValidRoomId(docName) || deletedRooms.has(docName) || ydoc._deleted) return;
+    const paths = resolveBackupPaths(docName);
+    if (!paths) return;
+    const { snapshotPath, journalPath } = paths;
 
     // 1. Restore from latest snapshot if exists
     if (fs.existsSync(snapshotPath)) {
@@ -697,17 +793,10 @@ const filePersistence = {
     });
   },
   writeState: async (docName, ydoc) => {
-    if (ydoc._deleted || deletedRooms.has(docName)) return;
-    const safeName = docName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const resolvedDir = path.resolve(BACKUPS_DIR);
-    const snapshotPath = path.resolve(resolvedDir, `${safeName}_snapshot.bin`);
-    const journalPath = path.resolve(resolvedDir, `${safeName}_journal.bin`);
-    if (
-      !snapshotPath.startsWith(resolvedDir + path.sep) ||
-      !journalPath.startsWith(resolvedDir + path.sep)
-    ) {
-      return;
-    }
+    if (!isValidRoomId(docName) || ydoc._deleted || deletedRooms.has(docName)) return;
+    const paths = resolveBackupPaths(docName);
+    if (!paths) return;
+    const { snapshotPath, journalPath } = paths;
     try {
       if (typeof ydoc._flushPersistence === 'function') {
         await ydoc._flushPersistence();
@@ -827,33 +916,13 @@ function readBinaryBody(req, maxBytes) {
   });
 }
 
-function readRequestBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', chunk => {
-      body += chunk;
-      if (body.length > 5 * 1024 * 1024) { // 5MB limit
-        reject(new Error('Payload too large'));
-      }
-    });
-    req.on('end', () => {
-      try {
-        resolve(body ? JSON.parse(body) : {});
-      } catch (e) {
-        resolve({ raw: body });
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
 function getCorsHeaders(req) {
   const originHeader = req && req.headers ? req.headers.origin : undefined;
   if (originHeader && isOriginAllowed(originHeader, req, security.allowedOrigins)) {
     return {
       'Access-Control-Allow-Origin': originHeader.trim(),
       'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Key, X-Requested-With',
       Vary: 'Origin'
     };
@@ -863,14 +932,48 @@ function getCorsHeaders(req) {
 
 function sendJson(res, statusCode, data, req = null, extraHeaders = {}) {
   const corsHeaders = req ? getCorsHeaders(req) : { Vary: 'Origin' };
+  const secHeaders = getSecurityHeaders(req, security.isProd);
   res.writeHead(statusCode, {
-    'Content-Type': 'application/json',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY',
+    'Content-Type': 'application/json; charset=utf-8',
+    ...secHeaders,
     ...corsHeaders,
     ...extraHeaders
   });
   res.end(JSON.stringify(data));
+}
+
+function enforceRateLimit(req, res, bucket, maxRequests) {
+  const clientIp = getClientIp(req, rateLimitConfig);
+  const result = rateLimiter.consume(bucket, clientIp, maxRequests);
+  if (!result.allowed) {
+    req.resume();
+    sendJson(
+      res,
+      429,
+      {
+        error: 'Too many requests. Please slow down and try again shortly.',
+        retryAfter: result.retryAfterSeconds
+      },
+      req,
+      {
+        'Retry-After': String(result.retryAfterSeconds),
+        'X-RateLimit-Limit': String(result.limit),
+        'X-RateLimit-Remaining': '0'
+      }
+    );
+    return false;
+  }
+  return true;
+}
+
+function handleJsonBodyError(res, req, err) {
+  if (err && err.statusCode === 413) {
+    return sendJson(res, 413, { error: 'Payload too large' }, req);
+  }
+  if (err instanceof HttpPayloadError) {
+    return sendJson(res, err.statusCode || 400, { error: err.message }, req);
+  }
+  return sendJson(res, 400, { error: 'Invalid request payload' }, req);
 }
 
 function requireAuthSession(req, res) {
@@ -887,28 +990,44 @@ function requireAuthSession(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const originHeader = req.headers.origin;
-  const parsedUrl = new URL(req.url || '/', 'http://localhost');
-  const pathname = parsedUrl.pathname;
-
-  // Enforce Origin check: reject disallowed cross-origin browser requests
-  if (originHeader && !isOriginAllowed(originHeader, req, security.allowedOrigins)) {
+  try {
+    const rawPathPart = String(req.url || '/').split('?')[0];
     if (
-      req.method === 'OPTIONS' ||
-      pathname.startsWith('/api/') ||
-      pathname.startsWith('/uploads/') ||
-      (req.method !== 'GET' && req.method !== 'HEAD')
+      /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPathPart) ||
+      /%2e%2e/i.test(rawPathPart) ||
+      rawPathPart.includes('\\') ||
+      rawPathPart.includes('\0')
     ) {
-      return sendJson(res, 403, { error: 'Cross-origin request blocked by CORS policy' }, req);
+      req.resume();
+      return sendJson(res, 400, { error: 'Invalid request path' }, req);
     }
-  }
 
-  // CORS Preflight (same-origin / explicitly configured ALLOWED_ORIGINS only)
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, getCorsHeaders(req));
-    res.end();
-    return;
-  }
+    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    const pathname = parsedUrl.pathname;
+
+    // Enforce strict Origin/Referer/Sec-Fetch-Site CSRF & CORS checks
+    const csrfCheck = validateCsrfAndOrigin(req, security.allowedOrigins);
+    if (!csrfCheck.ok) {
+      if (
+        req.method === 'OPTIONS' ||
+        pathname.startsWith('/api/') ||
+        pathname.startsWith('/uploads/') ||
+        (req.method !== 'GET' && req.method !== 'HEAD')
+      ) {
+        req.resume();
+        return sendJson(res, csrfCheck.status || 403, { error: csrfCheck.error }, req);
+      }
+    }
+
+    // CORS Preflight (same-origin / explicitly configured ALLOWED_ORIGINS only)
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        ...getSecurityHeaders(req, security.isProd),
+        ...getCorsHeaders(req)
+      });
+      res.end();
+      return;
+    }
 
   // 0. Authentication & Share-Token Exchange Endpoints
   if (pathname === '/api/auth/session' && req.method === 'GET') {
@@ -928,6 +1047,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/auth/session' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'authSession', rateLimitConfig.limits.authSession)) return;
+    try {
+      await readJsonBody(req, { maxBytes: MAX_AUTH_JSON_BYTES, maxDepth: 4, allowEmpty: true });
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
+    }
     const existing = getAuthenticatedSession(req);
     if (existing.invalidAdminKey) {
       return sendJson(res, 403, { error: 'Invalid admin key' }, req);
@@ -962,13 +1087,20 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/auth/admin' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'authAdmin', rateLimitConfig.limits.authAdmin)) return;
     if (!security.adminKey) {
+      req.resume();
       return sendJson(res, 503, { error: 'ADMIN_KEY is not configured on the server' }, req);
     }
     try {
-      const body = await readRequestBody(req);
-      const suppliedKey = String(req.headers['x-admin-key'] || body.adminKey || '');
-      if (!constantTimeEqualStrings(suppliedKey, security.adminKey)) {
+      const body = await readJsonBody(req, { maxBytes: MAX_AUTH_JSON_BYTES, maxDepth: 4, allowEmpty: true });
+      const headerKey = req.headers['x-admin-key'];
+      const bodyKey = body.adminKey;
+      if (bodyKey !== undefined && typeof bodyKey !== 'string') {
+        return sendJson(res, 400, { error: 'Invalid adminKey type' }, req);
+      }
+      const suppliedKey = String(headerKey !== undefined ? headerKey : bodyKey || '');
+      if (!suppliedKey || suppliedKey.length > 512 || !constantTimeEqualStrings(suppliedKey, security.adminKey)) {
         return sendJson(res, 403, { error: 'Invalid admin key' }, req);
       }
       const existing = getAuthenticatedSession(req);
@@ -1004,8 +1136,8 @@ const server = http.createServer(async (req, res) => {
         req,
         { 'Set-Cookie': formatSessionCookie(signedCookie, req, security.isProd) }
       );
-    } catch {
-      return sendJson(res, 400, { error: 'Invalid admin authentication request' }, req);
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
     }
   }
 
@@ -1024,6 +1156,15 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
+      for (const [, sockSet] of activeWebrtcRoomSockets.entries()) {
+        for (const ws of Array.from(sockSet)) {
+          if (ws._authSid === targetSid) {
+            try {
+              ws.close(4401, 'Session ended');
+            } catch {}
+          }
+        }
+      }
     }
     return sendJson(res, 200, { success: true }, req, {
       'Set-Cookie': formatClearSessionCookie(req, security.isProd)
@@ -1031,11 +1172,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/auth/exchange' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'authExchange', rateLimitConfig.limits.authExchange)) return;
     try {
-      const body = await readRequestBody(req);
+      const body = await readJsonBody(req, { maxBytes: MAX_AUTH_JSON_BYTES, maxDepth: 4, allowEmpty: false });
       const token = typeof body.token === 'string' ? body.token.trim() : '';
-      if (!token) {
-        return sendJson(res, 400, { error: 'Missing share token' }, req);
+      if (!token || token.length > 4096) {
+        return sendJson(res, 400, { error: 'Missing or invalid share token' }, req);
+      }
+      if (body.roomId !== undefined && (typeof body.roomId !== 'string' || !isValidRoomId(body.roomId.trim()))) {
+        return sendJson(res, 400, { error: 'Invalid roomId format' }, req);
       }
       const tokenPayload = verifyShareToken(token, security.sessionSecret);
       if (!tokenPayload) {
@@ -1117,8 +1262,8 @@ const server = http.createServer(async (req, res) => {
         req,
         { 'Set-Cookie': formatSessionCookie(signedCookie, req, security.isProd) }
       );
-    } catch {
-      return sendJson(res, 400, { error: 'Invalid exchange request' }, req);
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
     }
   }
 
@@ -1139,6 +1284,7 @@ const server = http.createServer(async (req, res) => {
 
   // 1.5 Binary Media Upload & Authenticated Static Serving
   if (pathname === '/api/upload' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'upload', rateLimitConfig.limits.upload)) return;
     const session = requireAuthSession(req, res);
     if (!session) {
       req.resume();
@@ -1146,13 +1292,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     const reqRoomParam = parsedUrl.searchParams.get('roomId');
-    if (reqRoomParam) {
-      const roomKey = resolveExistingRoomKey(reqRoomParam);
-      const access = roomKey ? resolveRoomAccess(session, roomKey) : null;
-      if (!access || access.role === 'viewer') {
-        req.resume();
-        return sendJson(res, 403, { error: 'Write permission required to upload media to this room' }, req);
-      }
+    if (!reqRoomParam || !isValidRoomId(reqRoomParam.trim())) {
+      req.resume();
+      return sendJson(res, 400, { error: 'Valid roomId query parameter is required for media uploads' }, req);
+    }
+    const roomKey = resolveExistingRoomKey(reqRoomParam.trim());
+    const access = roomKey ? resolveRoomAccess(session, roomKey) : null;
+    if (!access || access.role === 'viewer') {
+      req.resume();
+      return sendJson(res, 403, { error: 'Write permission required to upload media to this room' }, req);
     }
 
     const contentType = String(req.headers['content-type'] || '')
@@ -1199,12 +1347,19 @@ const server = http.createServer(async (req, res) => {
       const filename = `${crypto.randomUUID()}${detected.ext}`;
       const destPath = path.join(UPLOADS_DIR, filename);
       await fsPromises.writeFile(destPath, buffer);
+      uploadsMetadata[filename] = {
+        roomId: roomKey,
+        uploadedBy: session.sub,
+        createdAt: Date.now()
+      };
+      saveUploadsMetadata();
 
       return sendJson(res, 201, { url: `/uploads/${filename}` }, req);
     } catch (e) {
       if (e && e.statusCode === 413) {
         return sendJson(res, 413, { error: 'Payload exceeds 10 MB limit' }, req);
       }
+      console.error('[upload] Upload failed:', e && e.message ? e.message : e);
       return sendJson(res, 500, { error: 'Upload failed' }, req);
     }
   }
@@ -1239,6 +1394,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 400, { error: 'Invalid upload path' }, req);
     }
 
+    const uploadMeta = uploadsMetadata[decodedRel];
+    if (uploadMeta && uploadMeta.roomId) {
+      const uploadRoomKey = resolveExistingRoomKey(uploadMeta.roomId);
+      const access = uploadRoomKey ? resolveRoomAccess(session, uploadRoomKey) : null;
+      if (!access) {
+        return sendJson(res, 403, { error: 'Forbidden: you do not have access to this room media' }, req);
+      }
+    } else if (!session.isAdmin) {
+      return sendJson(res, 403, { error: 'Forbidden: upload is not associated with an accessible room' }, req);
+    }
+
     try {
       const stats = await fsPromises.stat(resolvedFile);
       if (!stats.isFile()) {
@@ -1251,8 +1417,7 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': contentType,
         'Content-Length': stats.size,
         'Cache-Control': 'private, max-age=3600',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'SAMEORIGIN',
+        ...getSecurityHeaders(req, security.isProd),
         ...getCorsHeaders(req)
       });
       fs.createReadStream(resolvedFile).pipe(res);
@@ -1278,6 +1443,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/rooms' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'roomsMutate', rateLimitConfig.limits.roomsMutate)) return;
     const session = requireAuthSession(req, res);
     if (!session) {
       req.resume();
@@ -1285,9 +1451,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
-      const body = await readRequestBody(req);
+      const body = await readJsonBody(req, { maxBytes: MAX_AUTH_JSON_BYTES, maxDepth: 4, allowEmpty: true });
+      if (body.roomId !== undefined && typeof body.roomId !== 'string') {
+        return sendJson(res, 400, { error: 'Invalid roomId type' }, req);
+      }
+      if (body.name !== undefined && typeof body.name !== 'string') {
+        return sendJson(res, 400, { error: 'Invalid room name type' }, req);
+      }
+      if (body.owner !== undefined && typeof body.owner !== 'string') {
+        return sendJson(res, 400, { error: 'Invalid room owner type' }, req);
+      }
+      if (body.workspace !== undefined && typeof body.workspace !== 'string') {
+        return sendJson(res, 400, { error: 'Invalid workspace type' }, req);
+      }
       const requestedId = body.roomId
-        ? String(body.roomId).trim()
+        ? body.roomId.trim()
         : 'board-v1-' + crypto.randomUUID().slice(0, 8);
       if (!isValidRoomId(requestedId)) {
         return sendJson(
@@ -1340,7 +1518,11 @@ const server = http.createServer(async (req, res) => {
         createdAt: existing?.createdAt || Date.now(),
         updatedAt: Date.now(),
         shares: existing?.shares || {},
-        revokedTokens: existing?.revokedTokens || {}
+        revokedTokens: existing?.revokedTokens || {},
+        webrtcSecret:
+          existing && typeof existing.webrtcSecret === 'string' && existing.webrtcSecret.length >= 32
+            ? existing.webrtcSecret
+            : crypto.randomBytes(32).toString('hex')
       };
       saveRoomsMetadata();
 
@@ -1355,8 +1537,8 @@ const server = http.createServer(async (req, res) => {
         { success: true, room: sanitizeRoomForClient(targetKey, roomsMetadata[targetKey], assignedRole) },
         req
       );
-    } catch (e) {
-      return sendJson(res, 400, { error: 'Invalid room creation payload' }, req);
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
     }
   }
 
@@ -1405,6 +1587,7 @@ const server = http.createServer(async (req, res) => {
 
       // DELETE /api/rooms/:id (Owner or Admin only)
       if (parts.length === 3 && req.method === 'DELETE') {
+        if (!enforceRateLimit(req, res, 'roomsMutate', rateLimitConfig.limits.roomsMutate)) return;
         if (!roomKey || !roomsMetadata[roomKey]) {
           return sendJson(res, 404, { error: 'Room not found' }, req);
         }
@@ -1431,6 +1614,21 @@ const server = http.createServer(async (req, res) => {
         delete roomsMetadata[roomKey];
         saveRoomsMetadata();
 
+        let removedUploads = false;
+        for (const [fname, meta] of Object.entries(uploadsMetadata)) {
+          if (meta && meta.roomId === roomKey) {
+            delete uploadsMetadata[fname];
+            removedUploads = true;
+            try {
+              const p = path.resolve(UPLOADS_DIR, path.basename(fname));
+              if (p.startsWith(path.resolve(UPLOADS_DIR) + path.sep) && fs.existsSync(p)) {
+                fs.unlinkSync(p);
+              }
+            } catch {}
+          }
+        }
+        if (removedUploads) saveUploadsMetadata();
+
         let closedClients = 0;
         const activeSockets = activeRoomSockets.get(roomKey);
         if (activeSockets) {
@@ -1441,6 +1639,16 @@ const server = http.createServer(async (req, res) => {
             } catch {}
           }
           activeRoomSockets.delete(roomKey);
+        }
+
+        const activeRtcSockets = activeWebrtcRoomSockets.get(roomKey);
+        if (activeRtcSockets) {
+          for (const conn of Array.from(activeRtcSockets)) {
+            try {
+              conn.close(4410, 'Room deleted');
+            } catch {}
+          }
+          activeWebrtcRoomSockets.delete(roomKey);
         }
 
         for (const cid of candidateDocIds) {
@@ -1486,10 +1694,16 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 403, { error: 'Only the room owner or an admin can create share links' }, req);
         }
         try {
-          const body = await readRequestBody(req);
+          const body = await readJsonBody(req, { maxBytes: MAX_AUTH_JSON_BYTES, maxDepth: 4, allowEmpty: false });
           const role = body.role === 'viewer' ? 'viewer' : body.role === 'editor' ? 'editor' : null;
           if (!role) {
             return sendJson(res, 400, { error: 'Share role must be "editor" or "viewer"' }, req);
+          }
+          if (
+            body.ttlSeconds !== undefined &&
+            (typeof body.ttlSeconds !== 'number' || !Number.isFinite(body.ttlSeconds) || body.ttlSeconds <= 0)
+          ) {
+            return sendJson(res, 400, { error: 'Invalid ttlSeconds value' }, req);
           }
           const created = createShareToken({
             roomId: roomKey,
@@ -1515,8 +1729,8 @@ const server = http.createServer(async (req, res) => {
             expiresAt: created.expiresAt,
             token: created.token
           }, req);
-        } catch {
-          return sendJson(res, 400, { error: 'Invalid share token request' }, req);
+        } catch (err) {
+          return handleJsonBodyError(res, req, err);
         }
       }
 
@@ -1579,7 +1793,39 @@ const server = http.createServer(async (req, res) => {
             }
           }
         }
+        const rtcSockSet = activeWebrtcRoomSockets.get(roomKey);
+        if (rtcSockSet) {
+          for (const ws of Array.from(rtcSockSet)) {
+            if (ws._viaJti === jti) {
+              unregisterWebrtcSocket(roomKey, ws);
+              try {
+                ws.close(4403, 'Share access revoked');
+              } catch {}
+            }
+          }
+        }
         return sendJson(res, 200, { success: true, revoked: jti, disconnectedSockets }, req);
+      }
+
+      // WebRTC room-scoped signaling configuration (authorized same-room members only)
+      if (parts[3] === 'webrtc-config' && parts.length === 4 && req.method === 'GET') {
+        if (!roomKey || !roomsMetadata[roomKey]) {
+          return sendJson(res, 404, { error: 'Room not found' }, req);
+        }
+        if (!access) {
+          return sendJson(res, 403, { error: 'Forbidden: no access to this room WebRTC config' }, req);
+        }
+        const webrtcSecret = ensureRoomWebrtcSecret(roomKey);
+        return sendJson(
+          res,
+          200,
+          {
+            roomId: roomKey,
+            webrtcSecret,
+            signalingPath: `/webrtc-signal/${encodeURIComponent(roomKey)}`
+          },
+          req
+        );
       }
 
       // 3. Server-side snapshot backup & restore API
@@ -1600,14 +1846,16 @@ const server = http.createServer(async (req, res) => {
           if (!fs.existsSync(snapshotPath)) {
             const ydoc = getYDoc(roomKey);
             const bytes = Y.encodeStateAsUpdate(ydoc);
-            fs.writeFileSync(snapshotPath, Buffer.from(bytes));
+            const tmpSnap = `${snapshotPath}.tmp.${process.pid}`;
+            fs.writeFileSync(tmpSnap, Buffer.from(bytes));
+            fs.renameSync(tmpSnap, snapshotPath);
           }
           const data = fs.readFileSync(snapshotPath);
           res.writeHead(200, {
             'Content-Type': 'application/octet-stream',
             'Content-Disposition': `attachment; filename="${roomKey}_backup.bin"`,
             'Content-Length': data.length,
-            'X-Content-Type-Options': 'nosniff',
+            ...getSecurityHeaders(req, security.isProd),
             ...getCorsHeaders(req)
           });
           return res.end(data);
@@ -1619,41 +1867,61 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 403, { error: 'Only the room owner or an admin can restore backups' }, req);
           }
           try {
-            const body = await readRequestBody(req);
-            if (body.snapshotBase64 && typeof body.snapshotBase64 === 'string') {
-              const update = Buffer.from(body.snapshotBase64, 'base64');
-              const checkDoc = new Y.Doc();
-              try {
-                Y.applyUpdate(checkDoc, update);
-              } finally {
-                checkDoc.destroy();
-              }
-              const ydoc = getYDoc(roomKey);
-              Y.applyUpdate(ydoc, update);
-              fs.writeFileSync(snapshotPath, update);
-              return sendJson(res, 200, { success: true, message: 'Room snapshot restored cleanly' }, req);
+            const body = await readJsonBody(req, {
+              maxBytes: MAX_BACKUP_JSON_BYTES,
+              maxDepth: 4,
+              allowEmpty: false
+            });
+            const validated = validateBackupPayload(body, Y, {
+              maxBinaryBytes: MAX_BACKUP_BINARY_BYTES,
+              maxElements: 5000
+            });
+            if (!validated.ok) {
+              return sendJson(res, validated.status || 400, { error: validated.error }, req);
             }
-            return sendJson(res, 400, { error: 'Missing snapshotBase64 payload' }, req);
-          } catch {
-            return sendJson(res, 400, { error: 'Invalid Yjs backup payload' }, req);
+            const ydoc = getYDoc(roomKey);
+            Y.applyUpdate(ydoc, validated.update);
+            const tmpSnap = `${snapshotPath}.tmp.${process.pid}`;
+            fs.writeFileSync(tmpSnap, validated.update);
+            fs.renameSync(tmpSnap, snapshotPath);
+            return sendJson(res, 200, { success: true, message: 'Room snapshot restored cleanly' }, req);
+          } catch (err) {
+            return handleJsonBodyError(res, req, err);
           }
         }
       }
     }
   }
 
-  // 4. Real Workflow Execution Backend Integrations (SSRF-hardened with IP pinning + Auth)
+  // 4. Real Workflow Execution Backend Integrations (SSRF-hardened + Admin-gated so guests cannot proxy outbound HTTP)
   if (pathname === '/api/integrations/execute-http' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'integrations', rateLimitConfig.limits.integrations)) return;
     const session = requireAuthSession(req, res);
     if (!session) {
       req.resume();
       return;
     }
+    if (!session.isAdmin) {
+      req.resume();
+      return sendJson(
+        res,
+        403,
+        { success: false, error: 'Administrator privileges are required for outbound HTTP integrations' },
+        req
+      );
+    }
 
     try {
-      const body = await readRequestBody(req);
-      if (body.roomId) {
-        const rk = resolveExistingRoomKey(String(body.roomId));
+      const body = await readJsonBody(req, {
+        maxBytes: MAX_INTEGRATION_JSON_BYTES,
+        maxDepth: 8,
+        allowEmpty: false
+      });
+      if (body.roomId !== undefined) {
+        if (typeof body.roomId !== 'string' || !isValidRoomId(body.roomId.trim())) {
+          return sendJson(res, 400, { success: false, error: 'Invalid roomId format' }, req);
+        }
+        const rk = resolveExistingRoomKey(body.roomId.trim());
         const access = rk ? resolveRoomAccess(session, rk) : null;
         if (!access || access.role === 'viewer') {
           return sendJson(res, 403, { success: false, error: 'Write access required for workflow execution' }, req);
@@ -1661,8 +1929,17 @@ const server = http.createServer(async (req, res) => {
       }
       const { url: targetUrl, method = 'GET', headers = {}, payload = null, timeoutMs = 8000 } = body;
 
-      if (!targetUrl || typeof targetUrl !== 'string') {
+      if (!targetUrl || typeof targetUrl !== 'string' || targetUrl.length > 2048) {
         return sendJson(res, 400, { success: false, error: 'Invalid or missing target HTTP URL' }, req);
+      }
+      if (typeof method !== 'string' || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(method.toUpperCase())) {
+        return sendJson(res, 400, { success: false, error: 'Unsupported HTTP method' }, req);
+      }
+      if (!isPlainObject(headers) || Object.keys(headers).length > 32) {
+        return sendJson(res, 400, { success: false, error: 'Invalid headers object' }, req);
+      }
+      if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs))) {
+        return sendJson(res, 400, { success: false, error: 'Invalid timeoutMs value' }, req);
       }
 
       const startTime = Date.now();
@@ -1691,43 +1968,75 @@ const server = http.createServer(async (req, res) => {
         }, req);
       } catch (fetchErr) {
         const statusCode = fetchErr?.statusCode || 502;
+        const safeError =
+          fetchErr instanceof SsrfPolicyError
+            ? fetchErr.message
+            : fetchErr && fetchErr.name === 'AbortError'
+            ? 'Request timed out'
+            : 'Upstream HTTP integration request failed';
+        if (!(fetchErr instanceof SsrfPolicyError)) {
+          console.warn('[integrations/execute-http]', fetchErr && fetchErr.message ? fetchErr.message : fetchErr);
+        }
         return sendJson(res, statusCode, {
           success: false,
           blocked: Boolean(fetchErr?.blocked),
-          error: fetchErr.name === 'AbortError' ? 'Request timed out' : fetchErr.message
+          error: safeError
         }, req);
       }
-    } catch {
-      return sendJson(res, 500, { success: false, error: 'HTTP integration request failed' }, req);
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
     }
   }
 
-  // 5. Notifications Webhook Integration (Slack, Discord, Custom — SSRF-hardened + Auth)
+  // 5. Notifications Webhook Integration (Slack, Discord, Custom — SSRF-hardened + Admin-gated)
   if (pathname === '/api/integrations/notify' && req.method === 'POST') {
+    if (!enforceRateLimit(req, res, 'integrations', rateLimitConfig.limits.integrations)) return;
     const session = requireAuthSession(req, res);
     if (!session) {
       req.resume();
       return;
     }
+    if (!session.isAdmin) {
+      req.resume();
+      return sendJson(
+        res,
+        403,
+        { success: false, error: 'Administrator privileges are required for outbound webhook notifications' },
+        req
+      );
+    }
 
     try {
-      const body = await readRequestBody(req);
+      const body = await readJsonBody(req, {
+        maxBytes: MAX_INTEGRATION_JSON_BYTES,
+        maxDepth: 6,
+        allowEmpty: false
+      });
       const { channel, webhookUrl, message, title } = body;
 
-      if (!webhookUrl || typeof webhookUrl !== 'string') {
+      if (!webhookUrl || typeof webhookUrl !== 'string' || webhookUrl.length > 2048) {
         return sendJson(res, 400, {
           success: false,
-          error: 'No webhook URL configured. Please set the integration webhook in Settings.'
+          error: 'No valid webhook URL configured.'
         }, req);
+      }
+      if (channel !== undefined && (typeof channel !== 'string' || channel.length > 32)) {
+        return sendJson(res, 400, { success: false, error: 'Invalid channel value' }, req);
+      }
+      if (message !== undefined && (typeof message !== 'string' || message.length > 8000)) {
+        return sendJson(res, 400, { success: false, error: 'Invalid message value' }, req);
+      }
+      if (title !== undefined && (typeof title !== 'string' || title.length > 200)) {
+        return sendJson(res, 400, { success: false, error: 'Invalid title value' }, req);
       }
 
       let payload = {};
       if (channel === 'slack') {
-        payload = { text: `*${title || 'Collaborative Canvas Alert'}*\n${message}` };
+        payload = { text: `*${title || 'Collaborative Canvas Alert'}*\n${message || ''}` };
       } else if (channel === 'discord') {
-        payload = { content: `**${title || 'Collaborative Canvas Alert'}**\n${message}` };
+        payload = { content: `**${title || 'Collaborative Canvas Alert'}**\n${message || ''}` };
       } else {
-        payload = { title, message, timestamp: Date.now() };
+        payload = { title: title || 'Alert', message: message || '', timestamp: Date.now() };
       }
 
       try {
@@ -1746,19 +2055,29 @@ const server = http.createServer(async (req, res) => {
         }, req);
       } catch (fetchErr) {
         const statusCode = fetchErr?.statusCode || 502;
+        const safeError =
+          fetchErr instanceof SsrfPolicyError
+            ? fetchErr.message
+            : fetchErr && fetchErr.name === 'AbortError'
+            ? 'Request timed out'
+            : 'Notification delivery failed';
+        if (!(fetchErr instanceof SsrfPolicyError)) {
+          console.warn('[integrations/notify]', fetchErr && fetchErr.message ? fetchErr.message : fetchErr);
+        }
         return sendJson(res, statusCode, {
           success: false,
           blocked: Boolean(fetchErr?.blocked),
-          error: fetchErr.message
+          error: safeError
         }, req);
       }
-    } catch {
-      return sendJson(res, 500, { success: false, error: 'Notification dispatch failed' }, req);
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
     }
   }
 
   // 6. AI Intelligence Endpoints (Summarize, Mindmap, Cluster, Action Items, Workflow — Auth required)
   if (pathname.startsWith('/api/ai/')) {
+    if (!enforceRateLimit(req, res, 'ai', rateLimitConfig.limits.ai)) return;
     const session = requireAuthSession(req, res);
     if (!session) {
       req.resume();
@@ -1766,12 +2085,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
-      const body = await readRequestBody(req);
+      const body = await readJsonBody(req, {
+        maxBytes: MAX_AI_JSON_BYTES,
+        maxDepth: 8,
+        allowEmpty: true
+      });
       const aiEndpoint = pathname.replace('/api/ai/', '');
 
       if (aiEndpoint === 'summarize') {
+        if (body.elements !== undefined && (!Array.isArray(body.elements) || body.elements.length > 5000)) {
+          return sendJson(res, 400, { error: 'elements must be an array of at most 5000 items' }, req);
+        }
         const { elements = [] } = body;
-        const validNodes = elements.filter(e => !e.deleted && e.type !== 'connector');
+        const validNodes = elements.filter(e => e && typeof e === 'object' && !e.deleted && e.type !== 'connector');
 
         const summary = {
           executiveSummary: `Canvas contains ${validNodes.length} active work items focused on collaborative planning and system design.`,
@@ -1802,8 +2128,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (aiEndpoint === 'generate-workflow') {
-        const { prompt = '' } = body;
-        const safePrompt = String(prompt);
+        if (body.prompt !== undefined && typeof body.prompt !== 'string') {
+          return sendJson(res, 400, { error: 'prompt must be a string' }, req);
+        }
+        const safePrompt = String(body.prompt || '').slice(0, 4000);
         const lower = safePrompt.toLowerCase();
         let generatedNodes = [];
         let connections = [];
@@ -1866,8 +2194,11 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (aiEndpoint === 'cluster') {
+        if (body.elements !== undefined && (!Array.isArray(body.elements) || body.elements.length > 5000)) {
+          return sendJson(res, 400, { error: 'elements must be an array of at most 5000 items' }, req);
+        }
         const { elements = [] } = body;
-        const stickies = elements.filter(e => !e.deleted && e.type === 'sticky');
+        const stickies = elements.filter(e => e && typeof e === 'object' && !e.deleted && e.type === 'sticky');
         const clusters = [
           { name: 'Core Architecture & Infrastructure', color: '#bfdbfe', ids: [] },
           { name: 'User Experience & Interaction', color: '#fbcfe8', ids: [] },
@@ -1884,9 +2215,14 @@ const server = http.createServer(async (req, res) => {
       }
 
       return sendJson(res, 404, { error: 'Unknown AI endpoint' }, req);
-    } catch {
-      return sendJson(res, 500, { error: 'AI processing failed' }, req);
+    } catch (err) {
+      return handleJsonBodyError(res, req, err);
     }
+  }
+
+  if (pathname.startsWith('/api/')) {
+    req.resume();
+    return sendJson(res, 404, { error: 'API endpoint not found' }, req);
   }
 
   // 7. Static file serving (strictly confined to dist/ + explicit root public assets)
@@ -1899,7 +2235,7 @@ const server = http.createServer(async (req, res) => {
   } catch {
     res.writeHead(400, {
       'Content-Type': 'text/plain; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff'
+      ...getSecurityHeaders(req, security.isProd)
     });
     res.end('400 Bad Request');
     return;
@@ -1908,7 +2244,7 @@ const server = http.createServer(async (req, res) => {
   if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
     res.writeHead(400, {
       'Content-Type': 'text/plain; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff'
+      ...getSecurityHeaders(req, security.isProd)
     });
     res.end('400 Bad Request');
     return;
@@ -1938,8 +2274,7 @@ const server = http.createServer(async (req, res) => {
   if (!filePath) {
     res.writeHead(404, {
       'Content-Type': 'text/html; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY'
+      ...getSecurityHeaders(req, security.isProd)
     });
     res.end(`<h3>404 Not Found</h3><p>${escapeHtml(decodedPath)}</p>`);
     return;
@@ -1949,8 +2284,7 @@ const server = http.createServer(async (req, res) => {
     if (err || !stats.isFile()) {
       res.writeHead(404, {
         'Content-Type': 'text/html; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY'
+        ...getSecurityHeaders(req, security.isProd)
       });
       res.end(`<h3>404 Not Found</h3><p>${escapeHtml(decodedPath)}</p>`);
       return;
@@ -1968,12 +2302,21 @@ const server = http.createServer(async (req, res) => {
       'Content-Type': contentType,
       'Content-Length': stats.size,
       'Cache-Control': isNoCache ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'SAMEORIGIN'
+      ...getSecurityHeaders(req, security.isProd)
     });
 
     fs.createReadStream(filePath).pipe(res);
   });
+  } catch (err) {
+    console.error('[server] Unhandled HTTP error:', err && err.message ? err.message : err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'Internal server error' }, req);
+    } else {
+      try {
+        res.end();
+      } catch {}
+    }
+  }
 });
 
 // WebSocket Server for Yjs Sync & Awareness Relay with Room Authorization & RBAC
@@ -2054,19 +2397,99 @@ wss.on('connection', (ws, req, authCtx) => {
   setupWSConnection(ws, req);
 });
 
+// Room-scoped WebRTC Signaling WebSocket Server (requires auth, room membership, and room secret)
+const webrtcWss = new WebSocket.Server({
+  noServer: true,
+  perMessageDeflate: false,
+  maxPayload: 64 * 1024
+});
+
+webrtcWss.on('connection', (ws, _req, authCtx) => {
+  const { roomKey, sid, viaJti, expiresAt } = authCtx;
+  ws._authRoomId = roomKey;
+  ws._authSid = sid;
+  ws._viaJti = viaJti;
+  const allowedTopics = new Set(getRoomCandidateIds(roomKey));
+
+  registerWebrtcSocket(roomKey, ws);
+  ws.on('close', () => {
+    unregisterWebrtcSocket(roomKey, ws);
+  });
+
+  ws.on('message', (raw) => {
+    if (expiresAt && Date.now() >= expiresAt) {
+      try { ws.close(4403, 'Share access expired'); } catch {}
+      return;
+    }
+    const liveAccess = resolveRoomAccess(
+      sid ? sessionsStore[sid] : { sub: 'admin', isAdmin: true, grants: {} },
+      roomKey
+    );
+    if (!liveAccess) {
+      try { ws.close(4403, 'Share access revoked'); } catch {}
+      return;
+    }
+
+    let msg;
+    try {
+      const text = typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.type === 'ping') {
+      try { ws.send(JSON.stringify({ type: 'pong' })); } catch {}
+      return;
+    }
+
+    if (msg.type === 'subscribe') {
+      if (!Array.isArray(msg.topics) || msg.topics.length === 0 || msg.topics.length > 4) {
+        try { ws.close(4403, 'Invalid signaling subscription'); } catch {}
+        return;
+      }
+      for (const topic of msg.topics) {
+        if (typeof topic !== 'string' || !allowedTopics.has(topic)) {
+          try { ws.close(4403, 'Cross-room signaling blocked'); } catch {}
+          return;
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'publish') {
+      if (typeof msg.topic !== 'string' || !allowedTopics.has(msg.topic)) {
+        try { ws.close(4403, 'Cross-room signaling blocked'); } catch {}
+        return;
+      }
+      if (typeof msg.data !== 'string' || msg.data.length === 0) {
+        try { ws.close(4403, 'Encrypted room-secret signaling payload required'); } catch {}
+        return;
+      }
+      const peers = activeWebrtcRoomSockets.get(roomKey);
+      if (!peers) return;
+      const out = JSON.stringify({ type: 'publish', topic: msg.topic, data: msg.data });
+      for (const peer of peers) {
+        if (peer !== ws && peer.readyState === WebSocket.OPEN) {
+          try { peer.send(out); } catch {}
+        }
+      }
+    }
+  });
+});
+
 server.maxConnections = 4096;
 server.keepAliveTimeout = 60000;
 
-function rejectUpgrade(socket, statusLine, message) {
+function rejectUpgrade(socket, statusLine, message, extraHeaders = {}) {
   if (!socket || socket.destroyed) return;
   const body = String(message || statusLine);
-  const response =
-    `HTTP/1.1 ${statusLine}\r\n` +
-    `Connection: close\r\n` +
-    `Content-Type: text/plain; charset=utf-8\r\n` +
-    `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n` +
-    `\r\n` +
-    body;
+  const headerLines = [`HTTP/1.1 ${statusLine}`, 'Connection: close', 'Content-Type: text/plain; charset=utf-8', `Content-Length: ${Buffer.byteLength(body, 'utf8')}`];
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    headerLines.push(`${k}: ${v}`);
+  }
+  const response = `${headerLines.join('\r\n')}\r\n\r\n${body}`;
   try {
     if (socket.writable) {
       socket.end(response);
@@ -2092,7 +2515,16 @@ server.on('upgrade', (request, socket, head) => {
     return rejectUpgrade(socket, '403 Forbidden', 'Origin not allowed');
   }
 
-  // 2. Require authenticated session cookie or valid admin key
+  // 2. Enforce WebSocket upgrade rate limit (ignores X-Forwarded-For unless TRUST_PROXY=true)
+  const clientIp = getClientIp(request, rateLimitConfig);
+  const wsRl = rateLimiter.consume('wsUpgrade', clientIp, rateLimitConfig.limits.wsUpgrade);
+  if (!wsRl.allowed) {
+    return rejectUpgrade(socket, '429 Too Many Requests', 'Too many WebSocket connections', {
+      'Retry-After': String(wsRl.retryAfterSeconds)
+    });
+  }
+
+  // 3. Require authenticated session cookie or valid admin key
   const { invalidAdminKey, session } = getAuthenticatedSession(request);
   if (invalidAdminKey) {
     return rejectUpgrade(socket, '403 Forbidden', 'Invalid admin key');
@@ -2101,8 +2533,58 @@ server.on('upgrade', (request, socket, head) => {
     return rejectUpgrade(socket, '401 Unauthorized', 'Authentication required');
   }
 
-  // 3. Parse and validate room ID cleanly
+  // 4. Parse URL and route either room-scoped WebRTC signaling or Yjs CRDT relay
+  const rawWsPathPart = String(request.url || '/').split('?')[0];
+  if (
+    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawWsPathPart) ||
+    /%2e%2e/i.test(rawWsPathPart) ||
+    rawWsPathPart.includes('\\') ||
+    rawWsPathPart.includes('\0')
+  ) {
+    return rejectUpgrade(socket, '400 Bad Request', 'Invalid room identifier');
+  }
   const parsedUrl = new URL(request.url || '/', 'http://localhost');
+
+  if (parsedUrl.pathname.startsWith('/webrtc-signal/')) {
+    let rawRtcRoom;
+    try {
+      rawRtcRoom = decodeURIComponent(parsedUrl.pathname.slice('/webrtc-signal/'.length));
+    } catch {
+      return rejectUpgrade(socket, '400 Bad Request', 'Malformed room name');
+    }
+    if (!isValidRoomId(rawRtcRoom)) {
+      return rejectUpgrade(socket, '400 Bad Request', 'Invalid room identifier');
+    }
+    const rtcRoomKey = resolveExistingRoomKey(rawRtcRoom);
+    if (!rtcRoomKey || !roomsMetadata[rtcRoomKey]) {
+      return rejectUpgrade(socket, '404 Not Found', 'Board not found');
+    }
+    const rtcAccess = resolveRoomAccess(session, rtcRoomKey);
+    if (!rtcAccess) {
+      return rejectUpgrade(socket, '403 Forbidden', 'Forbidden: no access to this room');
+    }
+    const expectedSecret = roomsMetadata[rtcRoomKey].webrtcSecret;
+    const suppliedSecret = parsedUrl.searchParams.get('secret') || '';
+    if (
+      typeof expectedSecret !== 'string' ||
+      expectedSecret.length < 32 ||
+      !suppliedSecret ||
+      !constantTimeEqualStrings(suppliedSecret, expectedSecret)
+    ) {
+      return rejectUpgrade(socket, '403 Forbidden', 'Valid room WebRTC secret required');
+    }
+
+    webrtcWss.handleUpgrade(request, socket, head, (ws) => {
+      webrtcWss.emit('connection', ws, request, {
+        roomKey: rtcRoomKey,
+        sid: session.sid || null,
+        viaJti: rtcAccess.viaJti || null,
+        expiresAt: rtcAccess.expiresAt || null
+      });
+    });
+    return;
+  }
+
   let docName;
   try {
     docName = decodeURIComponent(parsedUrl.pathname.replace(/^\/+/, ''));
@@ -2133,7 +2615,7 @@ server.on('upgrade', (request, socket, head) => {
     return rejectUpgrade(socket, '404 Not Found', 'Board not found');
   }
 
-  // 4. Enforce room permission strictly from server state (never client query params)
+  // 5. Enforce room permission strictly from server state (never client query params)
   const access = resolveRoomAccess(session, roomKey);
   if (!access) {
     return rejectUpgrade(socket, '403 Forbidden', 'Forbidden: no access to this room');

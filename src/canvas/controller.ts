@@ -760,7 +760,7 @@ export class CanvasEngine implements CanvasController {
     const viewBottom = this.camera.y + h / 2 / this.camera.zoom + margin;
 
     let visibleCount = 0;
-    let culledCount = 0;
+    let culledCount;
 
     if (this.elementsDirty) {
       this.cachedConnectors = [];

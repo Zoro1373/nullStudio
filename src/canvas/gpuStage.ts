@@ -1,3 +1,4 @@
+import 'pixi.js/unsafe-eval';
 import { Application, Container, Graphics, Sprite, Text, Texture, TilingSprite } from 'pixi.js';
 import type { CanvasElement } from '../types/canvas';
 import { getTheme, onThemeChange, type StudioTheme } from '../utils/theme';

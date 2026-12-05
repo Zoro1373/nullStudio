@@ -124,15 +124,18 @@ export async function compressImageInWorker(file: Blob): Promise<CompressedImage
  */
 export async function processAndUploadImage(
   file: File | Blob,
-  apiBaseUrl: string = ''
+  apiBaseUrl: string = '',
+  roomId?: string
 ): Promise<UploadedImageResult> {
   const { blob, width, height } = await compressImageInWorker(file);
 
   const normalizedBase = apiBaseUrl ? apiBaseUrl.replace(/\/+$/, '') : '';
-  const uploadUrl = `${normalizedBase}/api/upload`;
+  const query = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
+  const uploadUrl = `${normalizedBase}/api/upload${query}`;
 
   const response = await fetch(uploadUrl, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       'Content-Type': blob.type || 'image/webp'
     },

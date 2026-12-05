@@ -1365,7 +1365,7 @@ class CollaborativeCanvasApp {
 
     this.studioRail?.setMediaUploading(true, `Optimizing ${file.name} to WebP...`);
     try {
-      const uploaded = await processAndUploadImage(file);
+      const uploaded = await processAndUploadImage(file, '', app.store.roomName);
       const center = targetCenterWorld ?? app.engine.getCamera();
       this.insertUploadedImageElement(app, uploaded.url, uploaded.width, uploaded.height, file.name, center);
       this.studioRail?.addMediaAsset({

@@ -20,7 +20,9 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 *.log
+*.bak
 data/
+data/sessions.json
 uploads/
 
 # Editor & OS files

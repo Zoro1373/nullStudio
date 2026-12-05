@@ -30,3 +30,12 @@
    - Provide Git-like branching for design boards, enabling teams to explore alternative workflow iterations and merge changes back to `main`.
 4. **Live Audio & Video Collaboration**:
    - Integrate WebRTC data channels with media streams for native in-canvas huddles and screen sharing.
+
+---
+
+## 3. Dependency Audit & Remaining Dev-Only Risk
+
+- **Production runtime (`npm audit --omit=dev`)**: **0 vulnerabilities** (`express`, `qrcode`, and `xlsx` removed; `scripts/export_benchmarks.js` replaced with safe RFC-4180/CWE-1236 CSV output; `pdfkit` and `pptxgenjs` moved to `devDependencies`).
+- **Remaining dev/build-time findings (`npm audit`)**: **6 total (4 moderate, 2 high, 0 critical)**, all in non-runtime `devDependencies`:
+  1. `pptxgenjs@^4.0.1` (used only by offline script `scripts/generate_pitch_deck.js` with local static slide text) depends on `image-size` (`GHSA-5p2g-fcmc-qvqq`, `GHSA-w3rx-r6r6-pgpr`, high-severity JXL/HEIF/ICNS parser DoS on untrusted images). Never run `pptxgenjs` on untrusted external images.
+  2. `vite-plugin-pwa@^2.0.0` (build-time PWA asset bundling only) depends on `workbox-build` -> `glob`/`minimatch` (`GHSA-3g3m-2fjr-6pw4`, `GHSA-c6wh-w8c3-cv3g`, `GHSA-g3hv-75wg-m249`, `GHSA-c859-jr93-m5j4`, moderate ReDoS/glob traversal during local build). Keep `vite-plugin-pwa` on major `2.x` without downgrading via `--force`.

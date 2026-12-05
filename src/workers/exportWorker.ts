@@ -343,7 +343,6 @@ function wrapTextLinesCtx(
       } else {
         if (current) {
           lines.push(current);
-          current = '';
         }
         if (ctx.measureText(word).width > maxWidth) {
           let chunk = '';

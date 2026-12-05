@@ -112,6 +112,7 @@ export class CRDTStore {
   private destroyed = false;
   private consecutiveHandshakeFailures = 0;
   private isDiagnosingWs = false;
+  private webrtcEnabling = false;
   private chaosTimer: any = null;
 
   constructor(options: CRDTStoreOptions = {}) {
@@ -557,26 +558,71 @@ export class CRDTStore {
   public toggleWebrtc(enabled?: boolean): boolean {
     const targetState = enabled !== undefined ? enabled : !this.isWebrtcActive;
     if (targetState && !this.webrtcProvider) {
-      try {
-        this.webrtcProvider = new WebrtcProvider(this.roomName, this.ydoc, {
-          signaling: [
-            'wss://signaling.yjs.dev',
-            'wss://y-webrtc-signaling-eu.herokuapp.com',
-            'wss://y-webrtc-signaling-us.herokuapp.com'
-          ]
-        });
-        this.isWebrtcActive = true;
-      } catch (err) {
-        console.warn('WebRTC initialization failed:', err);
-        this.isWebrtcActive = false;
+      if (!this.webrtcEnabling) {
+        void this.enableAuthenticatedWebrtc();
       }
-    } else if (!targetState && this.webrtcProvider) {
-      this.webrtcProvider.destroy();
-      this.webrtcProvider = null;
+    } else if (!targetState) {
+      this.webrtcEnabling = false;
+      if (this.webrtcProvider) {
+        this.webrtcProvider.destroy();
+        this.webrtcProvider = null;
+      }
       this.isWebrtcActive = false;
     }
     this.notifySyncDebug();
     return this.isWebrtcActive;
+  }
+
+  private async enableAuthenticatedWebrtc(): Promise<void> {
+    if (this.destroyed || this.webrtcProvider || this.webrtcEnabling) return;
+    if (typeof window === 'undefined' || typeof fetch !== 'function') {
+      return;
+    }
+    this.webrtcEnabling = true;
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(this.roomName)}/webrtc-config`, {
+        method: 'GET',
+        credentials: 'same-origin'
+      });
+      if (!res.ok || this.destroyed || !this.webrtcEnabling) {
+        this.isWebrtcActive = false;
+        this.notifySyncDebug();
+        return;
+      }
+      const cfg = (await res.json()) as {
+        roomId?: string;
+        webrtcSecret?: string;
+        signalingPath?: string;
+      };
+      if (
+        !cfg ||
+        typeof cfg.webrtcSecret !== 'string' ||
+        cfg.webrtcSecret.length < 32 ||
+        typeof cfg.signalingPath !== 'string' ||
+        !cfg.signalingPath.startsWith('/webrtc-signal/')
+      ) {
+        this.isWebrtcActive = false;
+        this.notifySyncDebug();
+        return;
+      }
+
+      const isViteDev = typeof import.meta !== 'undefined' && Boolean((import.meta as any).env?.DEV);
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const prefix = isViteDev ? '/ws' : '';
+      const signalingUrl = `${proto}//${window.location.host}${prefix}${cfg.signalingPath}?secret=${encodeURIComponent(cfg.webrtcSecret)}`;
+
+      this.webrtcProvider = new WebrtcProvider(cfg.roomId || this.roomName, this.ydoc, {
+        signaling: [signalingUrl],
+        password: cfg.webrtcSecret
+      });
+      this.isWebrtcActive = true;
+    } catch (err) {
+      console.warn('Authenticated WebRTC initialization failed:', err);
+      this.isWebrtcActive = false;
+    } finally {
+      this.webrtcEnabling = false;
+      this.notifySyncDebug();
+    }
   }
 
   public setChaosMode(mode: ChaosMode): void {
