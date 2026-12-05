@@ -76,6 +76,35 @@ const rateLimiter = createRateLimiter({ windowMs: rateLimitConfig.windowMs, maxE
 const deletedRooms = new Set();
 const deletedRoomAuthorizedSubs = new Map(); // canonicalRoomId -> Set<string> of former authorized subs/grants
 
+function safeCloseSocket(ws, code, reason) {
+  if (!ws || typeof ws.close !== 'function') return;
+  try {
+    ws.close(code, reason);
+  } catch (err) {
+    // Ignore expected close errors on already-closing sockets.
+    if (err && err.code !== 'ERR_INVALID_STATE') {
+      console.warn('[server] ws.close warning:', err && err.message ? err.message : err);
+    }
+  }
+}
+
+function safeSendSocket(ws, payload) {
+  if (!ws || typeof ws.send !== 'function') return;
+  try {
+    ws.send(payload);
+  } catch (err) {
+    console.warn('[server] ws.send warning:', err && err.message ? err.message : err);
+  }
+}
+
+function safeUnlinkIfExists(filePath) {
+  try {
+    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch (err) {
+    console.warn('[server] Failed to remove file:', filePath, err && err.message ? err.message : err);
+  }
+}
+
 function isValidRoomId(roomId) {
   return typeof roomId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(roomId);
 }
@@ -1150,18 +1179,14 @@ const server = http.createServer(async (req, res) => {
       for (const [, sockSet] of activeRoomSockets.entries()) {
         for (const ws of Array.from(sockSet)) {
           if (ws._authSid === targetSid) {
-            try {
-              ws.close(4401, 'Session ended');
-            } catch {}
+            safeCloseSocket(ws, 4401, 'Session ended');
           }
         }
       }
       for (const [, sockSet] of activeWebrtcRoomSockets.entries()) {
         for (const ws of Array.from(sockSet)) {
           if (ws._authSid === targetSid) {
-            try {
-              ws.close(4401, 'Session ended');
-            } catch {}
+            safeCloseSocket(ws, 4401, 'Session ended');
           }
         }
       }
@@ -1619,12 +1644,10 @@ const server = http.createServer(async (req, res) => {
           if (meta && meta.roomId === roomKey) {
             delete uploadsMetadata[fname];
             removedUploads = true;
-            try {
-              const p = path.resolve(UPLOADS_DIR, path.basename(fname));
-              if (p.startsWith(path.resolve(UPLOADS_DIR) + path.sep) && fs.existsSync(p)) {
-                fs.unlinkSync(p);
-              }
-            } catch {}
+            const p = path.resolve(UPLOADS_DIR, path.basename(fname));
+            if (p.startsWith(path.resolve(UPLOADS_DIR) + path.sep)) {
+              safeUnlinkIfExists(p);
+            }
           }
         }
         if (removedUploads) saveUploadsMetadata();
@@ -1634,9 +1657,7 @@ const server = http.createServer(async (req, res) => {
         if (activeSockets) {
           for (const conn of Array.from(activeSockets)) {
             closedClients++;
-            try {
-              conn.close(4410, 'Room deleted');
-            } catch {}
+            safeCloseSocket(conn, 4410, 'Room deleted');
           }
           activeRoomSockets.delete(roomKey);
         }
@@ -1644,9 +1665,7 @@ const server = http.createServer(async (req, res) => {
         const activeRtcSockets = activeWebrtcRoomSockets.get(roomKey);
         if (activeRtcSockets) {
           for (const conn of Array.from(activeRtcSockets)) {
-            try {
-              conn.close(4410, 'Room deleted');
-            } catch {}
+            safeCloseSocket(conn, 4410, 'Room deleted');
           }
           activeWebrtcRoomSockets.delete(roomKey);
         }
@@ -1663,22 +1682,22 @@ const server = http.createServer(async (req, res) => {
               if (activeDoc.conns) {
                 for (const [conn] of Array.from(activeDoc.conns.entries())) {
                   activeDoc.conns.delete(conn);
-                  try {
-                    conn.close(4410, 'Room deleted');
-                  } catch {}
+                  safeCloseSocket(conn, 4410, 'Room deleted');
                 }
               }
               try {
                 activeDoc.destroy();
-              } catch {}
+              } catch (err) {
+                console.warn('[server] activeDoc.destroy warning:', err && err.message ? err.message : err);
+              }
             }
           }
 
           const cPaths = resolveBackupPaths(cid);
           if (cPaths) {
-            try { if (fs.existsSync(cPaths.snapshotPath)) fs.unlinkSync(cPaths.snapshotPath); } catch {}
-            try { if (fs.existsSync(cPaths.journalPath)) fs.unlinkSync(cPaths.journalPath); } catch {}
-            try { if (fs.existsSync(cPaths.tmpSnapPath)) fs.unlinkSync(cPaths.tmpSnapPath); } catch {}
+            safeUnlinkIfExists(cPaths.snapshotPath);
+            safeUnlinkIfExists(cPaths.journalPath);
+            safeUnlinkIfExists(cPaths.tmpSnapPath);
           }
         }
 
@@ -1787,9 +1806,7 @@ const server = http.createServer(async (req, res) => {
             if (ws._viaJti === jti) {
               disconnectedSockets++;
               unregisterRoomSocket(roomKey, ws);
-              try {
-                ws.close(4403, 'Share access revoked');
-              } catch {}
+              safeCloseSocket(ws, 4403, 'Share access revoked');
             }
           }
         }
@@ -1798,9 +1815,7 @@ const server = http.createServer(async (req, res) => {
           for (const ws of Array.from(rtcSockSet)) {
             if (ws._viaJti === jti) {
               unregisterWebrtcSocket(roomKey, ws);
-              try {
-                ws.close(4403, 'Share access revoked');
-              } catch {}
+              safeCloseSocket(ws, 4403, 'Share access revoked');
             }
           }
         }
@@ -2314,7 +2329,9 @@ const server = http.createServer(async (req, res) => {
     } else {
       try {
         res.end();
-      } catch {}
+      } catch (_endErr) {
+        // Response stream is already destroyed or closed.
+      }
     }
   }
 });
@@ -2328,9 +2345,7 @@ const wss = new WebSocket.Server({
 
 wss.on('connection', (ws, req, authCtx) => {
   if (!authCtx || authCtx.deletedRoom) {
-    try {
-      ws.close(4410, 'Room deleted');
-    } catch {}
+    safeCloseSocket(ws, 4410, 'Room deleted');
     return;
   }
 
@@ -2352,9 +2367,7 @@ wss.on('connection', (ws, req, authCtx) => {
     if (event === 'message') {
       return origOn('message', (message, isBinary) => {
         if (expiresAt && Date.now() >= expiresAt) {
-          try {
-            ws.close(4403, 'Share access expired');
-          } catch {}
+          safeCloseSocket(ws, 4403, 'Share access expired');
           return;
         }
         const liveAccess = resolveRoomAccess(
@@ -2362,9 +2375,7 @@ wss.on('connection', (ws, req, authCtx) => {
           roomKey
         );
         if (!liveAccess) {
-          try {
-            ws.close(4403, 'Share access revoked');
-          } catch {}
+          safeCloseSocket(ws, 4403, 'Share access revoked');
           return;
         }
         if (role === 'viewer' || liveAccess.role === 'viewer') {
@@ -2418,7 +2429,7 @@ webrtcWss.on('connection', (ws, _req, authCtx) => {
 
   ws.on('message', (raw) => {
     if (expiresAt && Date.now() >= expiresAt) {
-      try { ws.close(4403, 'Share access expired'); } catch {}
+      safeCloseSocket(ws, 4403, 'Share access expired');
       return;
     }
     const liveAccess = resolveRoomAccess(
@@ -2426,7 +2437,7 @@ webrtcWss.on('connection', (ws, _req, authCtx) => {
       roomKey
     );
     if (!liveAccess) {
-      try { ws.close(4403, 'Share access revoked'); } catch {}
+      safeCloseSocket(ws, 4403, 'Share access revoked');
       return;
     }
 
@@ -2440,18 +2451,18 @@ webrtcWss.on('connection', (ws, _req, authCtx) => {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'ping') {
-      try { ws.send(JSON.stringify({ type: 'pong' })); } catch {}
+      safeSendSocket(ws, JSON.stringify({ type: 'pong' }));
       return;
     }
 
     if (msg.type === 'subscribe') {
       if (!Array.isArray(msg.topics) || msg.topics.length === 0 || msg.topics.length > 4) {
-        try { ws.close(4403, 'Invalid signaling subscription'); } catch {}
+        safeCloseSocket(ws, 4403, 'Invalid signaling subscription');
         return;
       }
       for (const topic of msg.topics) {
         if (typeof topic !== 'string' || !allowedTopics.has(topic)) {
-          try { ws.close(4403, 'Cross-room signaling blocked'); } catch {}
+          safeCloseSocket(ws, 4403, 'Cross-room signaling blocked');
           return;
         }
       }
@@ -2460,11 +2471,11 @@ webrtcWss.on('connection', (ws, _req, authCtx) => {
 
     if (msg.type === 'publish') {
       if (typeof msg.topic !== 'string' || !allowedTopics.has(msg.topic)) {
-        try { ws.close(4403, 'Cross-room signaling blocked'); } catch {}
+        safeCloseSocket(ws, 4403, 'Cross-room signaling blocked');
         return;
       }
       if (typeof msg.data !== 'string' || msg.data.length === 0) {
-        try { ws.close(4403, 'Encrypted room-secret signaling payload required'); } catch {}
+        safeCloseSocket(ws, 4403, 'Encrypted room-secret signaling payload required');
         return;
       }
       const peers = activeWebrtcRoomSockets.get(roomKey);
@@ -2472,7 +2483,7 @@ webrtcWss.on('connection', (ws, _req, authCtx) => {
       const out = JSON.stringify({ type: 'publish', topic: msg.topic, data: msg.data });
       for (const peer of peers) {
         if (peer !== ws && peer.readyState === WebSocket.OPEN) {
-          try { peer.send(out); } catch {}
+          safeSendSocket(peer, out);
         }
       }
     }
@@ -2503,7 +2514,9 @@ function rejectUpgrade(socket, statusLine, message, extraHeaders = {}) {
   } catch {
     try {
       socket.destroy();
-    } catch {}
+    } catch (_destroyErr) {
+      // Socket already destroyed during upgrade rejection.
+    }
   }
 }
 

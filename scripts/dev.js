@@ -24,7 +24,9 @@ function checkBackendHealthy() {
             const parsed = JSON.parse(body);
             resolve(parsed && parsed.status === 'ok');
             return;
-          } catch {}
+          } catch (_parseErr) {
+            // Backend health endpoint may return non-JSON while warming up.
+          }
         }
         resolve(false);
       });
@@ -63,7 +65,9 @@ async function main() {
       if (child && child.exitCode === null) {
         try {
           child.kill('SIGTERM');
-        } catch {}
+        } catch (_killErr) {
+          // Process already exited.
+        }
       }
     }
     setTimeout(() => process.exit(exitCode), 150).unref();

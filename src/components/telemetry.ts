@@ -1,4 +1,4 @@
-import type { ConnectionStatus, TelemetrySnapshot } from '../types/canvas';
+import type { ConnectionStatus } from '../types/canvas';
 
 export interface TelemetryCallbacks {
   onToggleConnection?: () => void;

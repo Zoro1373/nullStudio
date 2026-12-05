@@ -84,7 +84,6 @@ docB.transact(() => {
 }, 'client_B');
 
 // Reconnect & observe scalar conflict
-const oldValA = 300;
 Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB));
 Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
 

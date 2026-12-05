@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion, useReducedMotion, type HTMLMotionProps } from 'motion/react';
 import { cn } from '../../lib/utils';
 
 interface GroupContextValue {
@@ -111,7 +111,7 @@ export function useToolbarTooltip(text?: string) {
 }
 
 export interface ToolbarButtonProps
-  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children' | 'title'> {
+  extends Omit<HTMLMotionProps<'button'>, 'children' | 'title'> {
   itemId: string;
   icon?: React.ReactNode;
   label?: React.ReactNode;
@@ -183,7 +183,7 @@ export const ToolbarButton = React.forwardRef<HTMLButtonElement, ToolbarButtonPr
             variant === 'danger-active' && 'is-danger-active',
             className
           )}
-          {...(rest as any)}
+          {...rest}
         >
           {/* Sliding subtle hover pill (does not change resting look) */}
           {isHovered && !isPrimary ? (
@@ -227,7 +227,7 @@ export const ToolbarButton = React.forwardRef<HTMLButtonElement, ToolbarButtonPr
 ToolbarButton.displayName = 'ToolbarButton';
 
 export interface ToolSlotButtonProps
-  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children' | 'title'> {
+  extends Omit<HTMLMotionProps<'button'>, 'children' | 'title'> {
   itemId: string;
   icon: React.ReactNode;
   tooltip: string;
@@ -275,7 +275,7 @@ export function ToolSlotButton({
           onBlur?.(e);
         }}
         className={cn('group ns-tb-tool-btn', active && 'is-active', className)}
-        {...(rest as any)}
+        {...rest}
       >
         {isHovered && !active ? (
           <motion.span

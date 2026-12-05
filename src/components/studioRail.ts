@@ -60,7 +60,6 @@ export class StudioRail {
   private container: HTMLElement;
   private callbacks: StudioRailCallbacks;
   private activeTab: StudioTabId | null = null;
-  private currentTool: StudioToolId = 'select';
   private currentColor = '#fef08a';
   private currentFontId = CURATED_FONTS[0].id;
   private mediaAssets: UploadedMediaAsset[] = [];
@@ -116,7 +115,6 @@ export class StudioRail {
   }
 
   public setTool(tool: StudioToolId): void {
-    this.currentTool = tool;
     this.container.querySelectorAll('.studio-tool-card').forEach((btn) => {
       const isMatch = btn.getAttribute('data-tool') === tool;
       btn.classList.toggle('active', isMatch);

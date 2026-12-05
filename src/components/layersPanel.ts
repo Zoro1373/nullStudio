@@ -1,5 +1,4 @@
 import type { CRDTStore } from '../store/crdt';
-import type { CanvasElement } from '../types/canvas';
 import { escapeHtml, sanitizeCssColor } from '../utils/sanitize';
 
 export interface LayersPanelCallbacks {

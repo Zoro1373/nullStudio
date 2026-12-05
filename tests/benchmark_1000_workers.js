@@ -7,7 +7,6 @@ const { spawn } = require('child_process');
 const WebSocket = require('ws');
 const Y = require('yjs');
 const syncProtocol = require('y-protocols/dist/sync.cjs');
-const awarenessProtocol = require('y-protocols/dist/awareness.cjs');
 const encoding = require('lib0/dist/encoding.cjs');
 
 console.log('===============================================================');
@@ -360,7 +359,7 @@ async function runServerConcurrencyTest() {
     await new Promise((r) => setTimeout(r, 200));
   } finally {
     serverProc.kill();
-    try { fs.rmSync(tempData, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tempData, { recursive: true, force: true }); } catch (_rmErr) { /* best-effort temp cleanup */ }
   }
 }
 

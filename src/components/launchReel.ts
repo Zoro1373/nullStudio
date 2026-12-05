@@ -25,7 +25,6 @@ export class LaunchReel {
   private container: HTMLElement;
   private onTransitionStart?: (skipped: boolean) => void;
   private onComplete: () => void;
-  private currentIdx = 0;
   private timerId: number | null = null;
   private finishTimerId: number | null = null;
   private finished = false;
@@ -59,7 +58,6 @@ export class LaunchReel {
     }
 
     this.finished = false;
-    this.currentIdx = 0;
     this.render();
     window.addEventListener('keydown', this.boundKeyDown);
     this.playBeat(0);
@@ -199,7 +197,6 @@ export class LaunchReel {
       return;
     }
 
-    this.currentIdx = idx;
     const beat = BEATS[idx];
     const overlay = this.container.querySelector('#launchReelOverlay');
     if (!overlay) return;

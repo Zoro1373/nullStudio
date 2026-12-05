@@ -48,7 +48,7 @@ import {
   ToolbarGroup,
   useToolbarTooltip
 } from './ui/toolbar-primitives';
-import type { ConnectionStatus, ElementType, UserPresence } from '../types/canvas';
+import type { ConnectionStatus, ElementType } from '../types/canvas';
 import type { WorkflowRunResult } from '../workflow/engine';
 import { getTheme, onThemeChange } from '../utils/theme';
 import { sanitizeCssColor } from '../utils/sanitize';

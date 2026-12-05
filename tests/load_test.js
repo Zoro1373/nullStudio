@@ -163,11 +163,9 @@ console.log(`Throughput:                 ${((totalOperations / durationMs) * 100
 // VERIFY 100% CONVERGENCE ACROSS ALL 10 CLIENTS
 console.log('\nVerifying 10-peer convergence invariant...');
 const primaryClient = clients[0];
-const primaryState = Y.encodeStateAsUpdate(primaryClient.doc);
 
 for (let i = 1; i < CLIENT_COUNT; i++) {
   const peer = clients[i];
-  const peerState = Y.encodeStateAsUpdate(peer.doc);
 
   assert.strictEqual(
     peer.elements.size,

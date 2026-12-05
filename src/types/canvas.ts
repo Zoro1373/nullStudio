@@ -155,13 +155,18 @@ export interface DeadLetterItem {
   nodeId: string;
   nodeName: string;
   error: string;
-  payload: any;
+  payload: Record<string, unknown>;
   timestamp: number;
   replayed: boolean;
   retryCount?: number;
   lastRetryAt?: number;
   idempotencyKey?: string;
   replayResult?: 'success' | 'failed';
+}
+
+export interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
 export type ChaosMode = 'none' | 'offline' | 'latency' | 'flaky';

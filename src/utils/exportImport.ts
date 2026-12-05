@@ -1,5 +1,6 @@
-import type { CanvasElement } from '../types/canvas';
+import type { CanvasElement, ElementType } from '../types/canvas';
 import type { CRDTStore } from '../store/crdt';
+import { getErrorMessage, isRecord } from './errors';
 import { escapeCsvCell, escapeHtml, sanitizeCssColor, sanitizeImageUrl } from './sanitize';
 import type {
   ExportJsonPayload,
@@ -82,6 +83,44 @@ function dispatchExportWorker(request: ExportWorkerPayload): Promise<Blob> {
       reject(err instanceof Error ? err : new Error('Failed to post export task to worker.'));
     }
   });
+}
+
+interface ImportedElementRecord {
+  id?: string;
+  type?: ElementType;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  color?: string;
+  text?: string;
+  deleted?: boolean;
+  fromId?: string;
+  toId?: string;
+  groupId?: string;
+  rotation?: number;
+  opacity?: number;
+  locked?: boolean;
+  borderStyle?: CanvasElement['borderStyle'];
+  borderWidth?: number;
+  borderColor?: string;
+  fontSize?: number;
+  fontFamily?: string;
+  textAlign?: CanvasElement['textAlign'];
+  imageUrl?: string;
+  src?: string;
+  imageCaption?: string;
+  task?: CanvasElement['task'];
+  workflowNode?: CanvasElement['workflowNode'];
+  connectorType?: CanvasElement['connectorType'];
+  connectorStyle?: CanvasElement['connectorStyle'];
+  connectorLabel?: string;
+  arrowStart?: boolean;
+  arrowEnd?: boolean;
+}
+
+function isImportedElement(val: unknown): val is ImportedElementRecord {
+  return isRecord(val) && !val.deleted;
 }
 
 export class ExportImportManager {
@@ -225,11 +264,9 @@ export class ExportImportManager {
         return { success: false, importedCount: 0, error: 'Invalid file format: missing elements array' };
       }
 
-      const activeElements = data.elements.filter(
-        (el: any) => el && typeof el === 'object' && !el.deleted
-      );
-      const nonConnectors = activeElements.filter((el: any) => el.type !== 'connector');
-      const connectors = activeElements.filter((el: any) => el.type === 'connector');
+      const activeElements = (data.elements as unknown[]).filter(isImportedElement);
+      const nonConnectors = activeElements.filter((el) => el.type !== 'connector');
+      const connectors = activeElements.filter((el) => el.type === 'connector');
 
       const idMap = new Map<string, string>();
       const groupMap = new Map<string, string>();
@@ -271,12 +308,12 @@ export class ExportImportManager {
 
           const newId = store.createElement(
             el.type || 'sticky',
-            Number.isFinite(el.x) ? el.x : 0,
-            Number.isFinite(el.y) ? el.y : 0,
+            typeof el.x === 'number' && Number.isFinite(el.x) ? el.x : 0,
+            typeof el.y === 'number' && Number.isFinite(el.y) ? el.y : 0,
             typeof el.text === 'string' ? el.text : '',
             el.color,
-            Number.isFinite(el.width) ? el.width : 220,
-            Number.isFinite(el.height) ? el.height : 140,
+            typeof el.width === 'number' && Number.isFinite(el.width) ? el.width : 220,
+            typeof el.height === 'number' && Number.isFinite(el.height) ? el.height : 140,
             undefined,
             undefined,
             {
@@ -329,12 +366,12 @@ export class ExportImportManager {
 
           const newConnId = store.createElement(
             'connector',
-            Number.isFinite(conn.x) ? conn.x : 0,
-            Number.isFinite(conn.y) ? conn.y : 0,
+            typeof conn.x === 'number' && Number.isFinite(conn.x) ? conn.x : 0,
+            typeof conn.y === 'number' && Number.isFinite(conn.y) ? conn.y : 0,
             typeof conn.text === 'string' ? conn.text : '',
             conn.color || '#60a5fa',
-            Number.isFinite(conn.width) ? conn.width : 0,
-            Number.isFinite(conn.height) ? conn.height : 0,
+            typeof conn.width === 'number' && Number.isFinite(conn.width) ? conn.width : 0,
+            typeof conn.height === 'number' && Number.isFinite(conn.height) ? conn.height : 0,
             mappedFromId,
             mappedToId,
             {
@@ -357,8 +394,8 @@ export class ExportImportManager {
       store.stopCapturing();
 
       return { success: true, importedCount: count };
-    } catch (e: any) {
-      return { success: false, importedCount: 0, error: e.message };
+    } catch (err: unknown) {
+      return { success: false, importedCount: 0, error: getErrorMessage(err, 'Failed to import JSON') };
     }
   }
 

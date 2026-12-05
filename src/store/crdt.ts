@@ -5,6 +5,19 @@ import { WebrtcProvider } from 'y-webrtc';
 import { nanoid } from 'nanoid';
 import { sanitizeImageUrl } from '../utils/sanitize';
 import { ensureAuthSession } from '../utils/authClient';
+import { isRecord } from '../utils/errors';
+import { deleteIndexedDbDatabase } from '../utils/indexedDb';
+
+function parseJsonField<T>(raw: unknown, fieldName: string): T | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') return raw as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    console.warn(`[CRDTStore] Failed to parse JSON for "${fieldName}":`, err);
+    return undefined;
+  }
+}
 import {
   CanvasElement,
   ConnectionStatus,
@@ -19,7 +32,6 @@ import {
   CommentItem,
   VotingSession,
   ActivityItem,
-  PresentationFrame,
   ORIGINS
 } from '../types/canvas';
 
@@ -113,7 +125,7 @@ export class CRDTStore {
   private consecutiveHandshakeFailures = 0;
   private isDiagnosingWs = false;
   private webrtcEnabling = false;
-  private chaosTimer: any = null;
+  private chaosTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: CRDTStoreOptions = {}) {
     const rawRoom = options.roomName || 'default';
@@ -180,7 +192,7 @@ export class CRDTStore {
     }
 
     // 4. Primary Transport: WebSocket Relay (port 3000)
-    const isViteDev = typeof import.meta !== 'undefined' && Boolean((import.meta as any).env?.DEV);
+    const isViteDev = import.meta.env.DEV;
     const wsUrl =
       options.serverUrl ||
       `${window.location.protocol === 'https:' ? 'wss://' : 'ws://'}${window.location.host}${isViteDev ? '/ws' : ''}`;
@@ -260,15 +272,17 @@ export class CRDTStore {
             for (const clientId of added) {
               if (clientId === this.ydoc.clientID) continue;
               const st = states.get(clientId);
-              if (st?.user && (st.user as any).name !== this.userName) {
-                this.peersMap.set(clientId, st.user as UserPresence);
+              const user = isRecord(st?.user) ? (st.user as unknown as UserPresence) : null;
+              if (user && user.name !== this.userName) {
+                this.peersMap.set(clientId, user);
               }
             }
             for (const clientId of updated) {
               if (clientId === this.ydoc.clientID) continue;
               const st = states.get(clientId);
-              if (st?.user && (st.user as any).name !== this.userName) {
-                this.peersMap.set(clientId, st.user as UserPresence);
+              const user = isRecord(st?.user) ? (st.user as unknown as UserPresence) : null;
+              if (user && user.name !== this.userName) {
+                this.peersMap.set(clientId, user);
               } else {
                 this.peersMap.delete(clientId);
               }
@@ -415,7 +429,9 @@ export class CRDTStore {
     this.wsProvider.shouldConnect = false;
     try {
       this.wsProvider.disconnect();
-    } catch {}
+    } catch (err) {
+      console.warn('[CRDTStore] wsProvider.disconnect() failed:', err);
+    }
   }
 
   private async bootstrapAndConnectWs(skipAuthBootstrap: boolean): Promise<void> {
@@ -606,7 +622,7 @@ export class CRDTStore {
         return;
       }
 
-      const isViteDev = typeof import.meta !== 'undefined' && Boolean((import.meta as any).env?.DEV);
+      const isViteDev = import.meta.env.DEV;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const prefix = isViteDev ? '/ws' : '';
       const signalingUrl = `${proto}//${window.location.host}${prefix}${cfg.signalingPath}?secret=${encodeURIComponent(cfg.webrtcSecret)}`;
@@ -1331,7 +1347,10 @@ export class CRDTStore {
     const raw = this.votingMap.get('votes');
     if (raw) {
       try {
-        allVotes = typeof raw === 'string' ? JSON.parse(raw) : (raw as any);
+        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (isRecord(parsed)) {
+          allVotes = parsed as Record<string, Record<string, number>>;
+        }
       } catch {
         allVotes = {};
       }
@@ -1359,7 +1378,10 @@ export class CRDTStore {
         const elRaw = target.get('votes');
         if (elRaw) {
           try {
-            elVotes = typeof elRaw === 'string' ? JSON.parse(elRaw) : (elRaw as any);
+            const parsedEl: unknown = typeof elRaw === 'string' ? JSON.parse(elRaw) : elRaw;
+            if (isRecord(parsedEl)) {
+              elVotes = parsedEl as Record<string, number>;
+            }
           } catch {
             elVotes = {};
           }
@@ -1375,11 +1397,7 @@ export class CRDTStore {
 
   public getVotingSession(): VotingSession | null {
     if (!this.votingMap.has('id')) return null;
-    let votes = {};
-    try {
-      const raw = this.votingMap.get('votes');
-      votes = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
-    } catch {}
+    const votes = parseJsonField<VotingSession['votes']>(this.votingMap.get('votes'), 'voting.votes') || {};
 
     return {
       id: String(this.votingMap.get('id')),
@@ -1423,10 +1441,8 @@ export class CRDTStore {
   public getActivityLog(): ActivityItem[] {
     const list: ActivityItem[] = [];
     this.activityArray.forEach((raw) => {
-      try {
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && parsed.id) list.push(parsed);
-      } catch {}
+      const parsed = parseJsonField<ActivityItem>(raw, 'activity.item');
+      if (parsed && parsed.id) list.push(parsed);
     });
     return list.reverse(); // latest first
   }
@@ -1641,37 +1657,10 @@ export class CRDTStore {
     const conflict = this.activeConflicts.get(id);
     const flashUntil = this.flashedElements.get(id);
 
-    let task: TaskData | undefined;
-    const rawTask = nested.get('task');
-    if (rawTask) {
-      try {
-        task = typeof rawTask === 'string' ? JSON.parse(rawTask) : (rawTask as TaskData);
-      } catch {}
-    }
-
-    let comments: CommentItem[] | undefined;
-    const rawComments = nested.get('comments');
-    if (rawComments) {
-      try {
-        comments = typeof rawComments === 'string' ? JSON.parse(rawComments) : (rawComments as CommentItem[]);
-      } catch {}
-    }
-
-    let reactions: Record<string, string[]> | undefined;
-    const rawReactions = nested.get('reactions');
-    if (rawReactions) {
-      try {
-        reactions = typeof rawReactions === 'string' ? JSON.parse(rawReactions) : (rawReactions as Record<string, string[]>);
-      } catch {}
-    }
-
-    let votes: Record<string, number> | undefined;
-    const rawVotes = nested.get('votes');
-    if (rawVotes) {
-      try {
-        votes = typeof rawVotes === 'string' ? JSON.parse(rawVotes) : (rawVotes as Record<string, number>);
-      } catch {}
-    }
+    const task = parseJsonField<TaskData>(nested.get('task'), 'element.task');
+    const comments = parseJsonField<CommentItem[]>(nested.get('comments'), 'element.comments');
+    const reactions = parseJsonField<Record<string, string[]>>(nested.get('reactions'), 'element.reactions');
+    const votes = parseJsonField<Record<string, number>>(nested.get('votes'), 'element.votes');
 
     return {
       id,
@@ -1686,8 +1675,8 @@ export class CRDTStore {
       deleted: isDeleted,
       fromId: nested.get('fromId') ? String(nested.get('fromId')) : undefined,
       toId: nested.get('toId') ? String(nested.get('toId')) : undefined,
-      connectorType: nested.get('connectorType') as any,
-      connectorStyle: nested.get('connectorStyle') as any,
+      connectorType: nested.get('connectorType') as CanvasElement['connectorType'],
+      connectorStyle: nested.get('connectorStyle') as CanvasElement['connectorStyle'],
       connectorLabel: nested.get('connectorLabel') ? String(nested.get('connectorLabel')) : undefined,
       arrowStart: nested.has('arrowStart') ? Boolean(nested.get('arrowStart')) : undefined,
       arrowEnd: nested.has('arrowEnd') ? Boolean(nested.get('arrowEnd')) : undefined,
@@ -1696,12 +1685,12 @@ export class CRDTStore {
       locked: nested.has('locked') ? Boolean(nested.get('locked')) : undefined,
       hidden: nested.has('hidden') ? Boolean(nested.get('hidden')) : undefined,
       groupId: nested.get('groupId') ? String(nested.get('groupId')) : undefined,
-      borderStyle: nested.get('borderStyle') as any,
+      borderStyle: nested.get('borderStyle') as CanvasElement['borderStyle'],
       borderWidth: nested.has('borderWidth') ? Number(nested.get('borderWidth')) : undefined,
       borderColor: nested.get('borderColor') ? String(nested.get('borderColor')) : undefined,
       fontSize: nested.has('fontSize') ? Number(nested.get('fontSize')) : undefined,
       fontFamily: nested.get('fontFamily') ? String(nested.get('fontFamily')) : undefined,
-      textAlign: nested.get('textAlign') as any,
+      textAlign: nested.get('textAlign') as CanvasElement['textAlign'],
       imageUrl: nested.get('imageUrl') ? String(nested.get('imageUrl')) : undefined,
       imageCaption: nested.get('imageCaption') ? String(nested.get('imageCaption')) : undefined,
       task,
@@ -1916,12 +1905,7 @@ export class CRDTStore {
   }
 
   private async handleRemoteRoomDeleted(): Promise<void> {
-    if (this.wsProvider) {
-      this.wsProvider.shouldConnect = false;
-      try {
-        this.wsProvider.disconnect();
-      } catch {}
-    }
+    this.stopWsReconnects();
     this.connectionStatus = 'offline';
     this.notifyStatusChanged();
     this.notifySyncDebug();
@@ -1929,29 +1913,13 @@ export class CRDTStore {
     if (this.idbPersistence) {
       try {
         await this.idbPersistence.destroy();
-      } catch {}
+      } catch (err) {
+        console.warn('[CRDTStore] Failed to destroy IndexedDB persistence during room deletion:', err);
+      }
       this.idbPersistence = null;
     }
 
-    if (typeof indexedDB !== 'undefined') {
-      await new Promise<void>((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          resolve();
-        };
-        try {
-          const req = indexedDB.deleteDatabase(this.roomName);
-          req.onsuccess = () => done();
-          req.onerror = () => done();
-          req.onblocked = () => done();
-          setTimeout(done, 400);
-        } catch {
-          done();
-        }
-      });
-    }
+    await deleteIndexedDbDatabase(this.roomName);
 
     this.roomDeletedListeners.forEach((cb) => cb(this.roomName));
   }
@@ -1962,12 +1930,7 @@ export class CRDTStore {
   }
 
   private handleRemoteAccessRevoked(reason: string): void {
-    if (this.wsProvider) {
-      this.wsProvider.shouldConnect = false;
-      try {
-        this.wsProvider.disconnect();
-      } catch {}
-    }
+    this.stopWsReconnects();
     this.connectionStatus = 'offline';
     this.notifyStatusChanged();
     this.notifySyncDebug();

@@ -1,6 +1,5 @@
 import type { CRDTStore } from '../store/crdt';
 import type {
-  CanvasElement,
   CommentItem,
   TaskData,
   VotingSession,
@@ -14,18 +13,30 @@ export interface CollaborationUiCallbacks {
   onFocusCamera?: (x: number, y: number) => void;
 }
 
+function parseTaskPriority(value: string | undefined): TaskData['priority'] {
+  if (value === 'low' || value === 'medium' || value === 'high' || value === 'urgent') {
+    return value;
+  }
+  return 'medium';
+}
+
+function parseTaskStatus(value: string | undefined): TaskData['status'] {
+  if (value === 'backlog' || value === 'todo' || value === 'in_progress' || value === 'review' || value === 'completed') {
+    return value;
+  }
+  return 'todo';
+}
+
 export class CollaborationUi {
   private store: CRDTStore;
-  private callbacks: CollaborationUiCallbacks;
 
   // Active side drawer: 'none' | 'comments' | 'voting' | 'tasks' | 'timeline' | 'notifications'
   private activePanel: 'none' | 'comments' | 'voting' | 'tasks' | 'timeline' | 'notifications' = 'none';
   private activeElementId: string | null = null;
   private notifications: AppNotification[] = [];
 
-  constructor(store: CRDTStore, callbacks: CollaborationUiCallbacks = {}) {
+  constructor(store: CRDTStore, _callbacks: CollaborationUiCallbacks = {}) {
     this.store = store;
-    this.callbacks = callbacks;
     this.initNotifications();
     this.renderContainers();
     this.setupSubscriptions();
@@ -500,15 +511,15 @@ export class CollaborationUi {
       if (!this.activeElementId) return;
       const title = (document.getElementById('taskTitle') as HTMLInputElement)?.value || 'Task';
       const assignee = (document.getElementById('taskAssignee') as HTMLSelectElement)?.value;
-      const priority = (document.getElementById('taskPriority') as HTMLSelectElement)?.value as any;
-      const status = (document.getElementById('taskStatus') as HTMLSelectElement)?.value as any;
+      const priority = parseTaskPriority((document.getElementById('taskPriority') as HTMLSelectElement)?.value);
+      const status = parseTaskStatus((document.getElementById('taskStatus') as HTMLSelectElement)?.value);
       const dueDate = (document.getElementById('taskDueDate') as HTMLInputElement)?.value;
 
       const taskData: TaskData = {
         title,
         assignee,
-        priority: priority || 'medium',
-        status: status || 'todo',
+        priority,
+        status,
         dueDate: dueDate || undefined,
         completed: status === 'completed'
       };

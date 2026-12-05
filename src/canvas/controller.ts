@@ -1881,7 +1881,9 @@ export class CanvasEngine implements CanvasController {
       this.canvas.style.cursor = 'grabbing';
       try {
         this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
+      } catch {
+        // Pointer capture can throw for synthetic or already-ended pointers.
+      }
       return;
     }
 
@@ -2249,7 +2251,9 @@ export class CanvasEngine implements CanvasController {
         if (this.canvas.hasPointerCapture(e.pointerId)) {
           this.canvas.releasePointerCapture(e.pointerId);
         }
-      } catch {}
+      } catch {
+        // Pointer capture may already be released by the browser.
+      }
     }
 
     if (this.activeHandle) {

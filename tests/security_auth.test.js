@@ -87,10 +87,10 @@ async function startTestServer(port, extraEnv = {}) {
       await new Promise((res) => {
         let done = false;
         proc.once('exit', () => { done = true; res(); });
-        try { proc.kill(); } catch {}
+        try { proc.kill(); } catch (_killErr) { /* already exited */ }
         setTimeout(() => { if (!done) res(); }, 1200);
       });
-      try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_rmErr) { /* best-effort temp cleanup */ }
     }
   };
 }
@@ -444,10 +444,6 @@ async function run() {
       const b = new Uint8Array(data);
       if (b[0] === 0 && (b[1] === 1 || b[1] === 2)) {
         // Ignore initial sync handshake by checking if hacked update arrives after wait
-        const decDoc = new Y.Doc();
-        try {
-          // Peek only if element 'viewer-hack' exists
-        } catch {}
         if (Buffer.from(b).includes('viewer-hack')) {
           ownerReceivedViewerWrite = true;
         }

@@ -244,7 +244,7 @@ const votesMapObj = activeSession.get('votes').toJSON();
 const tallies = {};
 activeSession.get('candidates').forEach(c => tallies[c] = 0);
 for (const [key, count] of Object.entries(votesMapObj)) {
-  const [user, candidate] = key.split(':');
+  const [, candidate] = key.split(':');
   tallies[candidate] = (tallies[candidate] || 0) + Number(count);
 }
 

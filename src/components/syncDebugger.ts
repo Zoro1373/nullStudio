@@ -1,5 +1,5 @@
 import type { CRDTStore } from '../store/crdt';
-import type { SyncDebugState, ConflictRecord, SnapshotMeta } from '../types/canvas';
+import type { SyncDebugState } from '../types/canvas';
 import { escapeHtml } from '../utils/sanitize';
 
 export class SyncDebuggerDrawer {

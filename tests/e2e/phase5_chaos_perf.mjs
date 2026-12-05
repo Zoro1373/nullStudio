@@ -196,7 +196,7 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir, shareToke
 
   const exportJsonV2 = async () => {
     for (const f of fs.readdirSync(clientDownloadDir)) {
-      try { fs.unlinkSync(path.join(clientDownloadDir, f)); } catch {}
+      try { fs.unlinkSync(path.join(clientDownloadDir, f)); } catch (_unlinkErr) { /* best-effort pre-clean */ }
     }
     const existing = new Set(fs.readdirSync(clientDownloadDir));
     const triggerRect = await evalJs(`(() => {
@@ -236,7 +236,7 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir, shareToke
           const raw = fs.readFileSync(full, 'utf8');
           if (raw.trim().endsWith('}')) {
             const parsed = JSON.parse(raw);
-            try { fs.unlinkSync(full); } catch {}
+            try { fs.unlinkSync(full); } catch (_unlinkErr) { /* best-effort cleanup */ }
             return parsed;
           }
         } catch {
@@ -328,7 +328,9 @@ async function openIsolatedClient(browserCdp, room, user, downloadDir, shareToke
       try {
         await page.send('Page.navigate', { url: 'about:blank' }).catch(() => {});
         await wait(80);
-      } catch {}
+      } catch (_navErr) {
+        // Page target may already be closing.
+      }
       page.close();
       await browserCdp.send('Target.closeTarget', { targetId }).catch(() => {});
       await browserCdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
@@ -477,7 +479,9 @@ async function main() {
     try {
       const res = await fetch(`${BASE_URL}/`);
       if (res.ok) break;
-    } catch {}
+    } catch (_pollErr) {
+      // Retry until server.js finishes booting.
+    }
     await wait(150);
   }
 
@@ -513,7 +517,9 @@ async function main() {
           browserWsUrl = ver.webSocketDebuggerUrl;
           break;
         }
-      } catch {}
+      } catch (_cdpErr) {
+        // Retry until browser CDP endpoint is ready.
+      }
       await wait(200);
     }
     if (!browserWsUrl) throw new Error('Failed to connect to browser CDP endpoint.');
@@ -1009,30 +1015,30 @@ async function main() {
     await new Promise((resolve) => {
       let done = false;
       edgeProc.once('exit', () => { done = true; resolve(); });
-      try { edgeProc.kill(); } catch {}
+      try { edgeProc.kill(); } catch (_killErr) { /* browser already terminated */ }
       setTimeout(() => { if (!done) resolve(); }, 1500);
     });
     await new Promise((resolve) => {
       let done = false;
       serverProc.once('exit', () => { done = true; resolve(); });
-      try { serverProc.kill(); } catch {}
+      try { serverProc.kill(); } catch (_killErr) { /* server already terminated */ }
       setTimeout(() => { if (!done) resolve(); }, 1500);
     });
     await wait(250);
-    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch (_rmErr) { /* best-effort temp cleanup */ }
 
     // Remove backups/uploads created solely by this synthetic run
     if (fs.existsSync(BACKUPS_DIR)) {
       for (const f of fs.readdirSync(BACKUPS_DIR)) {
         if (!existingBackups.has(f) && f.startsWith('phase5-')) {
-          try { fs.unlinkSync(path.join(BACKUPS_DIR, f)); } catch {}
+          try { fs.unlinkSync(path.join(BACKUPS_DIR, f)); } catch (_unlinkErr) { /* best-effort cleanup */ }
         }
       }
     }
     if (fs.existsSync(UPLOADS_DIR)) {
       for (const f of fs.readdirSync(UPLOADS_DIR)) {
         if (!existingUploads.has(f)) {
-          try { fs.unlinkSync(path.join(UPLOADS_DIR, f)); } catch {}
+          try { fs.unlinkSync(path.join(UPLOADS_DIR, f)); } catch (_unlinkErr) { /* best-effort cleanup */ }
         }
       }
     }

@@ -21,6 +21,7 @@ import {
   type ServerRoomRole
 } from './utils/authClient';
 import { escapeHtml } from './utils/sanitize';
+import { getErrorMessage } from './utils/errors';
 import { TelemetryHUD } from './components/telemetry';
 import { SyncDebuggerDrawer } from './components/syncDebugger';
 import { WorkflowEngine } from './workflow/engine';
@@ -38,7 +39,7 @@ import { placeTemplate, TEMPLATES_GALLERY } from './templates/gallery';
 import { LandingPage } from './components/landingPage';
 import { DashboardView } from './components/dashboard';
 import { LaunchReel } from './components/launchReel';
-import type { ElementType, UserPresence } from './types/canvas';
+import type { BeforeInstallPromptEvent, ElementType, UserPresence } from './types/canvas';
 
 interface AppInstance {
   store: CRDTStore;
@@ -69,7 +70,7 @@ class CollaborativeCanvasApp {
   private isDualMode = false;
   private activeClient: 'primary' | 'secondary' = 'primary';
   private spawnCounter = 0;
-  private deferredPwaPrompt: any = null;
+  private deferredPwaPrompt: BeforeInstallPromptEvent | null = null;
   private canvasInitialized = false;
   private currentRoomId: string | null = null;
   private currentServerRole: ServerRoomRole = 'editor';
@@ -214,10 +215,10 @@ class CollaborativeCanvasApp {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
       this.showView('canvas', data.room.id, templateKey);
-    } catch (err: any) {
+    } catch (err: unknown) {
       await showAlert({
         title: 'Could Not Create Board',
-        message: err?.message || 'Unable to create a new board on the server.',
+        message: getErrorMessage(err, 'Unable to create a new board on the server.'),
         tone: 'danger',
         confirmLabel: 'Back to Dashboard'
       });
@@ -244,8 +245,8 @@ class CollaborativeCanvasApp {
     this.dualPeerForSecondary = null;
 
     if (this.secondaryApp) {
-      try { this.secondaryApp.engine.destroy(); } catch {}
-      try { this.secondaryApp.store.destroy(); } catch {}
+      try { this.secondaryApp.engine.destroy(); } catch (err) { console.warn('[teardown] secondary engine:', err); }
+      try { this.secondaryApp.store.destroy(); } catch (err) { console.warn('[teardown] secondary store:', err); }
       this.secondaryApp = null;
     }
     const secPanel = document.getElementById('secondaryClientPanel');
@@ -254,17 +255,17 @@ class CollaborativeCanvasApp {
     splitWorkspace?.classList.remove('dual-mode');
 
     if (this.primaryApp) {
-      try { this.primaryApp.toolbar.destroy(); } catch {}
-      try { this.primaryApp.engine.destroy(); } catch {}
-      try { this.primaryApp.store.destroy(); } catch {}
+      try { this.primaryApp.toolbar.destroy(); } catch (err) { console.warn('[teardown] primary toolbar:', err); }
+      try { this.primaryApp.engine.destroy(); } catch (err) { console.warn('[teardown] primary engine:', err); }
+      try { this.primaryApp.store.destroy(); } catch (err) { console.warn('[teardown] primary store:', err); }
     }
 
-    try { this.workflowUi?.destroy(); } catch {}
-    try { this.studioRail?.destroy(); } catch {}
+    try { this.workflowUi?.destroy(); } catch (err) { console.warn('[teardown] workflowUi:', err); }
+    try { this.studioRail?.destroy(); } catch (err) { console.warn('[teardown] studioRail:', err); }
     this.studioRail = null;
     this.propertyInspector = null;
-    try { this.syncDrawer?.destroy(); } catch {}
-    try { this.presentationMode?.destroy(); } catch {}
+    try { this.syncDrawer?.destroy(); } catch (err) { console.warn('[teardown] syncDrawer:', err); }
+    try { this.presentationMode?.destroy(); } catch (err) { console.warn('[teardown] presentationMode:', err); }
 
     ['layersPanelDrawer', 'dlqDrawer', 'syncDebuggerDrawer', 'collabDrawer', 'aiAssistantDrawer', 'contextualSelectionBar', 'workflowExecutionBar', 'aiWorkflowModal', 'templatesGalleryModal'].forEach((id) => {
       document.getElementById(id)?.remove();
@@ -519,7 +520,9 @@ class CollaborativeCanvasApp {
   private setupPwaInstall(): void {
     window.addEventListener('beforeinstallprompt', (e: Event) => {
       e.preventDefault();
-      this.deferredPwaPrompt = e;
+      if ('prompt' in e && 'userChoice' in e) {
+        this.deferredPwaPrompt = e as BeforeInstallPromptEvent;
+      }
     });
   }
 
@@ -887,8 +890,8 @@ class CollaborativeCanvasApp {
       },
       onInstallApp: () => {
         if (this.deferredPwaPrompt) {
-          this.deferredPwaPrompt.prompt();
-          this.deferredPwaPrompt.userChoice.then((choice: any) => {
+          void this.deferredPwaPrompt.prompt();
+          void this.deferredPwaPrompt.userChoice.then((choice) => {
             if (choice.outcome === 'accepted') {
               this.showToast('CollabCanvas installed as native app!', 'success');
             }

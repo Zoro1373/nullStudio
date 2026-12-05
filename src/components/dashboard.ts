@@ -4,6 +4,8 @@ import { getTheme, toggleTheme } from '../utils/theme';
 import { initCardHoverEffects } from '../utils/motion';
 import { showAlert, showConfirm, showPrompt } from './studioModal';
 import { ensureAuthSession, unlockAdminSession } from '../utils/authClient';
+import { getErrorMessage, isRecord } from '../utils/errors';
+import { deleteIndexedDbDatabase } from '../utils/indexedDb';
 import {
   TiltedGridCarousel,
   buildBoardPreviewSvg,
@@ -56,25 +58,16 @@ function formatRelativeTimestamp(ts: number): string {
   return new Date(ts).toLocaleDateString();
 }
 
-function deleteIndexedDbByName(dbName: string): Promise<void> {
-  if (typeof indexedDB === 'undefined' || !dbName) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    try {
-      const req = indexedDB.deleteDatabase(dbName);
-      req.onsuccess = () => done();
-      req.onerror = () => done();
-      req.onblocked = () => done();
-      setTimeout(done, 400);
-    } catch {
-      done();
-    }
-  });
+type DashboardTab = 'recent' | 'shared' | 'activity' | 'templates' | 'settings';
+
+function isDashboardTab(value: string | null): value is DashboardTab {
+  return (
+    value === 'recent' ||
+    value === 'shared' ||
+    value === 'activity' ||
+    value === 'templates' ||
+    value === 'settings'
+  );
 }
 
 export class DashboardView {
@@ -108,23 +101,24 @@ export class DashboardView {
     return localStorage.getItem(USER_STORAGE_KEY) || 'Alice (Client A)';
   }
 
-  private mapRoomRecord(rawId: string, r: any): BoardRecord {
-    const id = String(r?.id || rawId || '').trim();
-    const owner = String(r?.owner || 'Workspace Owner');
-    const createdAtMs = Number(r?.createdAt) || 0;
-    const updatedAtMs = Number(r?.updatedAt) || createdAtMs;
-    const activePeers = Number(r?.activePeers) || 0;
-    const serverRole = String(r?.myRole || 'viewer');
+  private mapRoomRecord(rawId: string, raw: unknown): BoardRecord {
+    const r = isRecord(raw) ? raw : {};
+    const id = String(r.id || rawId || '').trim();
+    const owner = String(r.owner || 'Workspace Owner');
+    const createdAtMs = Number(r.createdAt) || 0;
+    const updatedAtMs = Number(r.updatedAt) || createdAtMs;
+    const activePeers = Number(r.activePeers) || 0;
+    const serverRole = String(r.myRole || 'viewer');
     const isShared =
       serverRole === 'editor' ||
       serverRole === 'viewer' ||
       activePeers > 1 ||
-      Number(r?.activeShareCount || 0) > 0;
+      Number(r.activeShareCount || 0) > 0;
 
     return {
       id,
-      name: String(r?.name || id),
-      workspace: String(r?.workspace || 'Core Studio'),
+      name: String(r.name || id),
+      workspace: String(r.workspace || 'Core Studio'),
       owner,
       createdAtMs,
       updatedAtMs,
@@ -146,19 +140,21 @@ export class DashboardView {
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
       }
-      const data = await res.json();
-      const rawRooms = data?.rooms ?? data ?? {};
-      const entries: Array<[string, any]> = Array.isArray(rawRooms)
-        ? rawRooms.map((item: any, i: number) => [String(item?.id || i), item])
-        : Object.entries(rawRooms);
+      const data: unknown = await res.json();
+      const rawRooms = isRecord(data) && 'rooms' in data ? data.rooms : data;
+      const entries: Array<[string, unknown]> = Array.isArray(rawRooms)
+        ? rawRooms.map((item, i) => [String(isRecord(item) && item.id ? item.id : i), item])
+        : isRecord(rawRooms)
+        ? Object.entries(rawRooms)
+        : [];
 
       this.boards = entries
         .map(([id, val]) => this.mapRoomRecord(id, val))
         .filter((b) => Boolean(b.id))
         .sort((a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs));
-    } catch (err: any) {
+    } catch (err: unknown) {
       this.boards = [];
-      this.loadError = err?.message || 'Unable to connect to room server';
+      this.loadError = getErrorMessage(err, 'Unable to connect to room server');
     }
 
     this.isLoading = false;
@@ -192,12 +188,12 @@ export class DashboardView {
       this.boards = [created, ...this.boards.filter((b) => b.id !== created.id)];
       this.isCreating = false;
       this.callbacks.onOpenBoard(created.id, templateKey);
-    } catch (err: any) {
+    } catch (err: unknown) {
       this.isCreating = false;
       this.render();
       await showAlert({
         title: 'Could Not Create Board',
-        message: err?.message || 'Failed to create workspace room on the server.',
+        message: getErrorMessage(err, 'Failed to create workspace room on the server.'),
         tone: 'danger',
         confirmLabel: 'OK'
       });
@@ -266,10 +262,10 @@ export class DashboardView {
       if (!res.ok) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       await showAlert({
         title: 'Delete Failed',
-        message: err?.message || 'Could not delete board on the server.',
+        message: getErrorMessage(err, 'Could not delete board on the server.'),
         tone: 'danger',
         confirmLabel: 'OK'
       });
@@ -277,9 +273,9 @@ export class DashboardView {
     }
 
     const prefixedDb = id.startsWith('board-v1-') ? id : `board-v1-${id}`;
-    await deleteIndexedDbByName(prefixedDb);
+    await deleteIndexedDbDatabase(prefixedDb);
     if (prefixedDb !== id) {
-      await deleteIndexedDbByName(id);
+      await deleteIndexedDbDatabase(id);
     }
 
     this.boards = this.boards.filter((b) => b.id !== id);
@@ -808,8 +804,8 @@ export class DashboardView {
 
     this.container.querySelectorAll('.dash-nav-item').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tab = btn.getAttribute('data-tab') as any;
-        if (tab) {
+        const tab = btn.getAttribute('data-tab');
+        if (isDashboardTab(tab)) {
           this.activeTab = tab;
           this.render();
         }

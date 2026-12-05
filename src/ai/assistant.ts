@@ -193,13 +193,23 @@ export class AIAssistant {
         body: JSON.stringify({ elements })
       });
       if (resp.ok) {
-        const data = await resp.json();
-        if (data.success && Array.isArray(data.clusters)) {
-          const clusters: SemanticCluster[] = data.clusters.map((c: any) => ({
-            name: String(c.name || 'Cluster'),
-            color: String(c.color || '#bfdbfe'),
-            elementIds: Array.isArray(c.ids) ? c.ids.map(String) : []
-          }));
+        const data: unknown = await resp.json();
+        if (
+          data &&
+          typeof data === 'object' &&
+          'success' in data &&
+          (data as { success?: unknown }).success &&
+          'clusters' in data &&
+          Array.isArray((data as { clusters?: unknown }).clusters)
+        ) {
+          const rawClusters = (data as { clusters: unknown[] }).clusters;
+          const clusters: SemanticCluster[] = rawClusters
+            .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+            .map((c) => ({
+              name: String(c.name || 'Cluster'),
+              color: String(c.color || '#bfdbfe'),
+              elementIds: Array.isArray(c.ids) ? c.ids.map(String) : []
+            }));
           if (clusters.some((c) => c.elementIds.length > 0)) {
             this.applyClustersToStore(clusters);
             return clusters;

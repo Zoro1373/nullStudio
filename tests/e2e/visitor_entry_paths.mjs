@@ -92,7 +92,9 @@ class CDPConnection {
   close() {
     try {
       this.ws.close();
-    } catch {}
+    } catch (_closeErr) {
+      // Ignore CDP socket close errors during teardown.
+    }
   }
 }
 
@@ -259,7 +261,9 @@ async function run() {
       try {
         const r = await fetch(`${BASE_URL}/api/health`);
         if (r.ok) break;
-      } catch {}
+      } catch (_pollErr) {
+        // Retry until backend server starts listening.
+      }
       await wait(150);
     }
 
@@ -303,7 +307,9 @@ async function run() {
           browserWsUrl = v.webSocketDebuggerUrl;
           break;
         }
-      } catch {}
+      } catch (_cdpPollErr) {
+        // Retry until Chromium CDP endpoint becomes ready.
+      }
       await wait(150);
     }
     assert.ok(browserWsUrl, 'CDP browser did not become ready');
@@ -456,18 +462,26 @@ async function run() {
     if (browserProc) {
       try {
         browserProc.kill();
-      } catch {}
+      } catch (_killErr) {
+        // Browser already terminated.
+      }
     }
     try {
       serverProc.kill();
-    } catch {}
+    } catch (_killErr) {
+      // Server already terminated.
+    }
     await wait(300);
     try {
       fs.rmSync(tempRoot, { recursive: true, force: true });
-    } catch {}
+    } catch (_rmErr) {
+      // Best-effort temp directory cleanup.
+    }
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {}
+    } catch (_rmErr) {
+      // Best-effort profile directory cleanup.
+    }
   }
 }
 

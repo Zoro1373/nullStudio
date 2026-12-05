@@ -1,4 +1,4 @@
-import type { CanvasElement, DeadLetterItem, WorkflowNodeType } from '../types/canvas';
+import type { CanvasElement, DeadLetterItem } from '../types/canvas';
 import { nanoid } from 'nanoid';
 
 export interface WorkflowRunResult {
@@ -44,7 +44,9 @@ export class WorkflowEngine {
   private persistDlq(): void {
     try {
       localStorage.setItem('collab_canvas_dlq', JSON.stringify(this.deadLetters.slice(0, 100)));
-    } catch {}
+    } catch (err) {
+      console.warn('[WorkflowEngine] Failed to persist dead-letter queue:', err);
+    }
   }
 
   public isChaosEnabled(): boolean {
@@ -207,6 +209,9 @@ export class WorkflowEngine {
     const runId = 'run_' + nanoid(7);
 
     const { nodesInOrder, hasCycle } = this.buildExecutionPlan(elements);
+    if (hasCycle) {
+      console.warn('[WorkflowEngine] Cycle detected in workflow graph; running in fallback order.');
+    }
 
     if (nodesInOrder.length === 0) {
       this.isRunning = false;
@@ -224,7 +229,7 @@ export class WorkflowEngine {
 
     const executionLog: WorkflowRunResult['executionLog'] = [];
     let completed = 0;
-    let payload: any = {
+    let payload: Record<string, unknown> = {
       runId,
       mode,
       timestamp: Date.now(),

@@ -255,7 +255,7 @@ export class AiDrawer {
               .map(
                 (t) => `
               <div class="task-approval-card">
-                <strong>${escapeHtml(t.title)}</strong>
+                <strong>${escapeHtml(t.title || 'Untitled Task')}</strong>
                 <div class="task-meta-line">
                   <span>Priority: ${escapeHtml(t.priority)}</span> &bull; <span>Assignee: ${escapeHtml(t.assignee || 'Unassigned')}</span>
                 </div>

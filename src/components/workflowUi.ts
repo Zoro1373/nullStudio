@@ -18,22 +18,18 @@ export interface WorkflowUiCallbacks {
 
 export class WorkflowUi {
   private engine: WorkflowEngine;
-  private generator: WorkflowGenerator;
   private aiAssistant: AIAssistant | null = null;
   private callbacks: WorkflowUiCallbacks;
   private isDlqOpen: boolean = false;
-  private isAiModalOpen: boolean = false;
-  private isTemplatesModalOpen: boolean = false;
   private execBarRoot: Root | null = null;
 
   constructor(
     engine: WorkflowEngine,
-    generator: WorkflowGenerator,
+    _generator: WorkflowGenerator,
     callbacks: WorkflowUiCallbacks,
     aiAssistant?: AIAssistant
   ) {
     this.engine = engine;
-    this.generator = generator;
     this.callbacks = callbacks;
     this.aiAssistant = aiAssistant || null;
     this.render();
@@ -312,7 +308,6 @@ export class WorkflowUi {
   }
 
   public toggleAiModal(open: boolean): void {
-    this.isAiModalOpen = open;
     const modal = document.getElementById('aiWorkflowModal');
     if (modal) {
       modal.style.display = open ? 'flex' : 'none';
@@ -324,7 +319,6 @@ export class WorkflowUi {
   }
 
   public toggleTemplatesModal(open: boolean): void {
-    this.isTemplatesModalOpen = open;
     const modal = document.getElementById('templatesGalleryModal');
     if (modal) {
       modal.style.display = open ? 'flex' : 'none';

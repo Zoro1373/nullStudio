@@ -31,15 +31,12 @@ export default [
       'no-new-func': 'error',
       'no-script-url': 'error',
       'no-redeclare': 'off',
-      'no-empty': ['error', { allowEmptyCatch: true }],
+      'eqeqeq': 'error',
+      'no-var': 'error',
+      'prefer-const': 'error',
+      'no-empty': 'error',
       'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
       'no-control-regex': 'off'
-    }
-  },
-  {
-    files: ['tests/**/*.{js,mjs}'],
-    rules: {
-      'no-unused-vars': 'off'
     }
   },
   {
@@ -57,7 +54,11 @@ export default [
       'no-implied-eval': 'error',
       'no-new-func': 'error',
       'no-script-url': 'error',
-      'no-empty': ['error', { allowEmptyCatch: true }],
+      'eqeqeq': 'error',
+      'no-var': 'error',
+      'prefer-const': 'error',
+      'no-empty': 'error',
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
       'no-control-regex': 'off'
     }
   },
@@ -83,7 +84,11 @@ export default [
       'no-new-func': 'error',
       'no-script-url': 'error',
       'no-undef': 'off',
-      'no-empty': ['error', { allowEmptyCatch: true }],
+      'eqeqeq': 'error',
+      'no-var': 'error',
+      'prefer-const': 'error',
+      'no-empty': 'error',
+      // Enforced accurately across TS/TSX by tsc strict flags (noUnusedLocals, noUnusedParameters).
       'no-unused-vars': 'off',
       'no-control-regex': 'off'
     }
