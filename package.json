@@ -3,7 +3,9 @@
   "version": "2.0.0",
   "description": "High-Performance Offline-First Collaborative Canvas with CRDT & Telemetry",
   "scripts": {
-    "dev": "node ./node_modules/vite/bin/vite.js",
+    "dev": "node scripts/dev.js",
+    "dev:client": "node ./node_modules/vite/bin/vite.js",
+    "dev:server": "node server.js",
     "build": "node ./node_modules/vite/bin/vite.js build",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
     "start": "node server.js",

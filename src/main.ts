@@ -547,6 +547,7 @@ class CollaborativeCanvasApp {
       userColor: '#3b82f6',
       serverUrl: wsServerUrl,
       enableWebrtc: false,
+      skipAuthBootstrap: true,
       onRoomDeleted: async () => {
         if (!this.canvasInitialized) return;
         this.teardownCanvasSession();

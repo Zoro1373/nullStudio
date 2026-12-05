@@ -1,8 +1,14 @@
 import { defineConfig } from 'vite';
 import { fileURLToPath, URL } from 'node:url';
+import process from 'node:process';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const devPort = Number(process.env.VITE_PORT || 5173);
+const backendPort = Number(process.env.PORT || 3000);
+const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
+const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
 
 export default defineConfig({
   resolve: {
@@ -51,18 +57,18 @@ export default defineConfig({
     emptyOutDir: true
   },
   server: {
-    port: 5173,
+    port: devPort,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: backendHttpTarget,
         changeOrigin: true
       },
       '/uploads': {
-        target: 'http://localhost:3000',
+        target: backendHttpTarget,
         changeOrigin: true
       },
       '/ws': {
-        target: 'ws://localhost:3000',
+        target: backendWsTarget,
         ws: true,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/ws/, '')

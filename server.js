@@ -39,6 +39,7 @@ try {
 }
 
 const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST ? String(process.env.HOST).trim() : '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'dist');
 const ROOT_PUBLIC_ALLOWLIST = new Set(['icon.svg', 'manifest.json']);
 const DATA_DIR = process.env.DATA_ROOT ? path.resolve(process.env.DATA_ROOT) : path.join(__dirname, 'data');
@@ -2057,15 +2058,34 @@ server.maxConnections = 4096;
 server.keepAliveTimeout = 60000;
 
 function rejectUpgrade(socket, statusLine, message) {
+  if (!socket || socket.destroyed) return;
+  const body = String(message || statusLine);
+  const response =
+    `HTTP/1.1 ${statusLine}\r\n` +
+    `Connection: close\r\n` +
+    `Content-Type: text/plain; charset=utf-8\r\n` +
+    `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n` +
+    `\r\n` +
+    body;
   try {
-    socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n${message}`);
-  } catch {}
-  try {
-    socket.destroy();
-  } catch {}
+    if (socket.writable) {
+      socket.end(response);
+      const cleanupTimer = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, 2000);
+      if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
+    } else {
+      socket.destroy();
+    }
+  } catch {
+    try {
+      socket.destroy();
+    } catch {}
+  }
 }
 
 server.on('upgrade', (request, socket, head) => {
+  socket.on('error', () => {});
   // 1. Validate WebSocket Origin header strictly against same-origin / ALLOWED_ORIGINS
   const wsOrigin = request.headers.origin;
   if (!wsOrigin || !isOriginAllowed(wsOrigin, request, security.allowedOrigins)) {
@@ -2144,11 +2164,12 @@ process.on('unhandledRejection', (reason) => {
   console.error('Unhandled Rejection:', reason);
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
+  const displayHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
   console.log(`=======================================================`);
   console.log(`🎨 High-Performance Collaborative Canvas is Running!`);
-  console.log(`🌐 Local Web App:       http://localhost:${PORT}`);
-  console.log(`🔄 Yjs WebSocket Relay: ws://localhost:${PORT}`);
+  console.log(`🌐 Local Web App:       http://${displayHost}:${PORT}`);
+  console.log(`🔄 Yjs WebSocket Relay: ws://${displayHost}:${PORT}`);
   console.log(`💾 Durable Backups:     ${BACKUPS_DIR}`);
   console.log(`=======================================================`);
 });

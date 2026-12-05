@@ -4,6 +4,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebrtcProvider } from 'y-webrtc';
 import { nanoid } from 'nanoid';
 import { sanitizeImageUrl } from '../utils/sanitize';
+import { ensureAuthSession } from '../utils/authClient';
 import {
   CanvasElement,
   ConnectionStatus,
@@ -29,6 +30,8 @@ export interface CRDTStoreOptions {
   userColor?: string;
   enableIndexedDB?: boolean;
   enableWebrtc?: boolean;
+  autoConnect?: boolean;
+  skipAuthBootstrap?: boolean;
   onRoomDeleted?: (roomName: string) => void;
   onAccessRevoked?: (roomName: string, reason?: string) => void;
 }
@@ -106,6 +109,9 @@ export class CRDTStore {
   private accessRevokedListeners = new Set<(roomName: string, reason?: string) => void>();
   private roomDeletedHandled = false;
   private accessRevokedHandled = false;
+  private destroyed = false;
+  private consecutiveHandshakeFailures = 0;
+  private isDiagnosingWs = false;
   private chaosTimer: any = null;
 
   constructor(options: CRDTStoreOptions = {}) {
@@ -173,9 +179,15 @@ export class CRDTStore {
     }
 
     // 4. Primary Transport: WebSocket Relay (port 3000)
-    const wsUrl = options.serverUrl || (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host;
+    const isViteDev = typeof import.meta !== 'undefined' && Boolean((import.meta as any).env?.DEV);
+    const wsUrl =
+      options.serverUrl ||
+      `${window.location.protocol === 'https:' ? 'wss://' : 'ws://'}${window.location.host}${isViteDev ? '/ws' : ''}`;
     try {
-      this.wsProvider = new WebsocketProvider(wsUrl, this.roomName, this.ydoc, { connect: true });
+      this.wsProvider = new WebsocketProvider(wsUrl, this.roomName, this.ydoc, {
+        connect: false,
+        maxBackoffTime: 15000
+      });
 
       this.wsProvider.on('sync', (isSynced: boolean) => {
         if (isSynced && idbReady) {
@@ -187,17 +199,31 @@ export class CRDTStore {
 
       this.wsProvider.on('connection-close', (event: CloseEvent | null) => {
         if (!event) return;
-        if (event.code === 4410 && !this.roomDeletedHandled) {
-          this.roomDeletedHandled = true;
-          void this.handleRemoteRoomDeleted();
-        } else if ((event.code === 4403 || event.code === 4401) && !this.accessRevokedHandled) {
-          this.accessRevokedHandled = true;
-          this.handleRemoteAccessRevoked(event.reason || 'Access revoked or expired');
+        if (event.code === 4410) {
+          this.stopWsReconnects();
+          if (!this.roomDeletedHandled) {
+            this.roomDeletedHandled = true;
+            void this.handleRemoteRoomDeleted();
+          }
+          return;
+        }
+        if (event.code === 4403 || event.code === 4401) {
+          this.stopWsReconnects();
+          if (!this.accessRevokedHandled) {
+            this.accessRevokedHandled = true;
+            this.handleRemoteAccessRevoked(event.reason || 'Access revoked or expired');
+          }
+          return;
+        }
+        if (!this.wsProvider?.wsconnected && (event.code === 1006 || !event.wasClean)) {
+          this.consecutiveHandshakeFailures++;
+          void this.diagnoseWsHandshakeFailure();
         }
       });
 
       this.wsProvider.on('status', (event: { status: 'connecting' | 'connected' | 'disconnected' }) => {
         if (event.status === 'connected') {
+          this.consecutiveHandshakeFailures = 0;
           this.connectionStatus = 'connected';
           this.lastSyncAt = Date.now();
           this.pendingChanges = 0;
@@ -251,6 +277,12 @@ export class CRDTStore {
           this.scheduleAwarenessNotification();
         }
       );
+
+      if (options.autoConnect !== false) {
+        void this.bootstrapAndConnectWs(options.skipAuthBootstrap === true);
+      } else {
+        this.connectionStatus = 'offline';
+      }
     } catch (err) {
       console.warn('WebSocket provider initial connection failed:', err);
       this.connectionStatus = 'offline';
@@ -377,18 +409,149 @@ export class CRDTStore {
   }
 
   // --- Transport Controls (WebSocket & WebRTC) ---
+  private stopWsReconnects(): void {
+    if (!this.wsProvider) return;
+    this.wsProvider.shouldConnect = false;
+    try {
+      this.wsProvider.disconnect();
+    } catch {}
+  }
+
+  private async bootstrapAndConnectWs(skipAuthBootstrap: boolean): Promise<void> {
+    if (this.destroyed || !this.wsProvider || this.roomDeletedHandled || this.accessRevokedHandled) {
+      return;
+    }
+
+    if (!skipAuthBootstrap && typeof window !== 'undefined' && typeof fetch === 'function') {
+      const auth = await ensureAuthSession();
+      if (this.destroyed || !this.wsProvider || this.roomDeletedHandled || this.accessRevokedHandled) {
+        return;
+      }
+      if (!auth.authenticated) {
+        this.stopWsReconnects();
+        if ((auth.status === 401 || auth.status === 403) && !this.accessRevokedHandled) {
+          this.accessRevokedHandled = true;
+          this.handleRemoteAccessRevoked(auth.error || 'Authentication required');
+          return;
+        }
+        this.connectionStatus = 'offline';
+        this.notifyStatusChanged();
+        this.notifySyncDebug();
+        return;
+      }
+    }
+
+    if (!this.destroyed && this.wsProvider && !this.roomDeletedHandled && !this.accessRevokedHandled) {
+      this.consecutiveHandshakeFailures = 0;
+      this.wsProvider.connect();
+    }
+  }
+
+  private async diagnoseWsHandshakeFailure(): Promise<void> {
+    if (
+      this.destroyed ||
+      this.isDiagnosingWs ||
+      this.roomDeletedHandled ||
+      this.accessRevokedHandled ||
+      !this.wsProvider ||
+      !this.wsProvider.shouldConnect
+    ) {
+      return;
+    }
+
+    if (typeof fetch !== 'function') {
+      if (this.consecutiveHandshakeFailures >= 4) {
+        this.stopWsReconnects();
+        this.connectionStatus = 'offline';
+        this.notifyStatusChanged();
+        this.notifySyncDebug();
+      }
+      return;
+    }
+
+    this.isDiagnosingWs = true;
+    try {
+      let res = await fetch(`/api/rooms/${encodeURIComponent(this.roomName)}`, {
+        method: 'GET',
+        credentials: 'same-origin'
+      });
+
+      if (res.status === 401) {
+        const auth = await ensureAuthSession();
+        if (this.destroyed || this.roomDeletedHandled || this.accessRevokedHandled) return;
+        if (!auth.authenticated) {
+          if (auth.status === 401 || auth.status === 403) {
+            this.stopWsReconnects();
+            this.accessRevokedHandled = true;
+            this.handleRemoteAccessRevoked(auth.error || 'Session expired or unauthorized');
+            return;
+          }
+        } else {
+          res = await fetch(`/api/rooms/${encodeURIComponent(this.roomName)}`, {
+            method: 'GET',
+            credentials: 'same-origin'
+          });
+        }
+      }
+
+      if (this.destroyed || this.roomDeletedHandled || this.accessRevokedHandled) return;
+
+      if (res.status === 401 || res.status === 403) {
+        this.stopWsReconnects();
+        this.accessRevokedHandled = true;
+        this.handleRemoteAccessRevoked('Room access expired or revoked');
+        return;
+      }
+
+      if (res.status === 410) {
+        this.stopWsReconnects();
+        this.roomDeletedHandled = true;
+        void this.handleRemoteRoomDeleted();
+        return;
+      }
+
+      if (res.status === 404) {
+        this.stopWsReconnects();
+        this.connectionStatus = 'offline';
+        this.notifyStatusChanged();
+        this.notifySyncDebug();
+        return;
+      }
+
+      if (res.status >= 500 && this.consecutiveHandshakeFailures >= 4) {
+        this.stopWsReconnects();
+        this.connectionStatus = 'offline';
+        this.notifyStatusChanged();
+        this.notifySyncDebug();
+      }
+    } catch {
+      if (this.consecutiveHandshakeFailures >= 4 && !this.destroyed) {
+        this.stopWsReconnects();
+        this.connectionStatus = 'offline';
+        this.notifyStatusChanged();
+        this.notifySyncDebug();
+      }
+    } finally {
+      this.isDiagnosingWs = false;
+    }
+  }
+
   public toggleConnection(): boolean {
     if (!this.wsProvider) return false;
     if (this.wsProvider.shouldConnect) {
       this.wsProvider.disconnect();
       this.connectionStatus = 'offline';
-    } else {
-      this.wsProvider.connect();
-      this.connectionStatus = 'connecting';
+      this.notifyStatusChanged();
+      this.notifySyncDebug();
+      return false;
     }
+    this.consecutiveHandshakeFailures = 0;
+    this.accessRevokedHandled = false;
+    this.connectionStatus = 'connecting';
     this.notifyStatusChanged();
     this.notifySyncDebug();
-    return this.wsProvider.shouldConnect;
+    void this.bootstrapAndConnectWs(false);
+    return true;
   }
 
   public toggleWebrtc(enabled?: boolean): boolean {
@@ -443,6 +606,7 @@ export class CRDTStore {
       }, 6000);
     } else {
       if (this.wsProvider && !this.wsProvider.shouldConnect) {
+        this.consecutiveHandshakeFailures = 0;
         this.wsProvider.connect();
         this.connectionStatus = 'connecting';
       }
@@ -1765,6 +1929,7 @@ export class CRDTStore {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     if (this.chaosTimer) clearInterval(this.chaosTimer);
     if (this.pendingCursorTimer) clearTimeout(this.pendingCursorTimer);
     if (this.activityNotifyTimer) clearTimeout(this.activityNotifyTimer);
