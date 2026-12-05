@@ -10,6 +10,12 @@ export class LayersPanel {
   private store: CRDTStore;
   private callbacks: LayersPanelCallbacks;
   private isOpen: boolean = false;
+  private lastTriggerEl: HTMLElement | null = null;
+  private boundKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.isOpen) {
+      this.toggle(false);
+    }
+  };
 
   private renderScheduled = false;
 
@@ -17,6 +23,7 @@ export class LayersPanel {
     this.store = store;
     this.callbacks = callbacks;
     this.render();
+    window.addEventListener('keydown', this.boundKeyDown);
     this.store.onElementsChange(() => {
       if (this.isOpen && !this.renderScheduled) {
         this.renderScheduled = true;
@@ -32,11 +39,23 @@ export class LayersPanel {
   }
 
   public toggle(open?: boolean): boolean {
-    this.isOpen = open !== undefined ? open : !this.isOpen;
+    const nextOpen = open !== undefined ? open : !this.isOpen;
+    if (nextOpen && !this.isOpen && document.activeElement instanceof HTMLElement) {
+      this.lastTriggerEl = document.activeElement;
+    }
+    this.isOpen = nextOpen;
     const panel = document.getElementById('layersPanelDrawer');
     if (panel) {
       panel.classList.toggle('open', this.isOpen);
-      if (this.isOpen) this.renderList();
+      panel.setAttribute('aria-hidden', String(!this.isOpen));
+      panel.toggleAttribute('inert', !this.isOpen);
+      if (this.isOpen) {
+        this.renderList();
+        panel.querySelector<HTMLElement>('#txtSearchLayers, #btnCloseLayersPanel')?.focus();
+      } else {
+        this.lastTriggerEl?.focus();
+        this.lastTriggerEl = null;
+      }
     }
     return this.isOpen;
   }
@@ -44,22 +63,26 @@ export class LayersPanel {
   private render(): void {
     let panel = document.getElementById('layersPanelDrawer');
     if (!panel) {
-      panel = document.createElement('div');
+      panel = document.createElement('aside');
       panel.id = 'layersPanelDrawer';
       panel.className = 'layers-drawer';
+      panel.setAttribute('aria-label', 'Canvas Layers Panel');
+      panel.setAttribute('aria-hidden', 'true');
+      panel.setAttribute('inert', '');
       document.body.appendChild(panel);
     }
 
     panel.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <span class="drawer-icon">📑</span>
-          <h3>Canvas Layers</h3>
+          <span class="drawer-icon" aria-hidden="true">📑</span>
+          <h2>Canvas Layers</h2>
         </div>
-        <button id="btnCloseLayersPanel" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseLayersPanel" class="btn-close-drawer" aria-label="Close layers panel">&times;</button>
       </div>
       <div class="layers-search-box">
-        <input type="text" id="txtSearchLayers" placeholder="Filter layers..." class="input-form-sm" />
+        <label for="txtSearchLayers" class="sr-only">Filter canvas layers</label>
+        <input type="text" id="txtSearchLayers" placeholder="Filter layers..." aria-label="Filter canvas layers" class="input-form-sm" />
       </div>
       <div class="layers-body" id="layersListContainer"></div>
     `;
@@ -110,21 +133,21 @@ export class LayersPanel {
         const safeTitle = escapeHtml(title);
         return `
         <div class="layer-item ${el.locked ? 'locked' : ''} ${el.hidden ? 'hidden-layer' : ''}" data-layer-id="${safeId}">
-          <div class="layer-item-left">
-            <span class="layer-drag-handle">⠿</span>
-            <span class="layer-type-icon">${typeIcon}</span>
-            <span class="layer-color-dot" style="background:${safeColor}"></span>
+          <button type="button" class="layer-item-left layer-item-select" data-layer-id="${safeId}" aria-label="Select and focus ${safeTitleAttr}">
+            <span class="layer-drag-handle" aria-hidden="true">⠿</span>
+            <span class="layer-type-icon" aria-hidden="true">${typeIcon}</span>
+            <span class="layer-color-dot" aria-hidden="true" style="background:${safeColor}"></span>
             <span class="layer-name" title="${safeTitleAttr}">${safeTitle}</span>
-          </div>
+          </button>
           <div class="layer-item-actions">
-            <button class="btn-layer-action btn-lock-toggle" data-layer-id="${safeId}" title="${el.locked ? 'Unlock' : 'Lock'}">
-              ${el.locked ? '🔒' : '🔓'}
+            <button type="button" class="btn-layer-action btn-lock-toggle" data-layer-id="${safeId}" title="${el.locked ? 'Unlock' : 'Lock'}" aria-label="${el.locked ? 'Unlock' : 'Lock'} ${safeTitleAttr}" aria-pressed="${String(Boolean(el.locked))}">
+              <span aria-hidden="true">${el.locked ? '🔒' : '🔓'}</span>
             </button>
-            <button class="btn-layer-action btn-hide-toggle" data-layer-id="${safeId}" title="${el.hidden ? 'Show' : 'Hide'}">
-              ${el.hidden ? '👁️‍🗨️' : '👁️'}
+            <button type="button" class="btn-layer-action btn-hide-toggle" data-layer-id="${safeId}" title="${el.hidden ? 'Show' : 'Hide'}" aria-label="${el.hidden ? 'Show' : 'Hide'} ${safeTitleAttr}" aria-pressed="${String(Boolean(el.hidden))}">
+              <span aria-hidden="true">${el.hidden ? '👁️‍🗨️' : '👁️'}</span>
             </button>
-            <button class="btn-layer-action btn-bring-front" data-layer-id="${safeId}" title="Bring to Front">↑</button>
-            <button class="btn-layer-action btn-send-back" data-layer-id="${safeId}" title="Send to Back">↓</button>
+            <button type="button" class="btn-layer-action btn-bring-front" data-layer-id="${safeId}" title="Bring to Front" aria-label="Bring ${safeTitleAttr} to front">↑</button>
+            <button type="button" class="btn-layer-action btn-send-back" data-layer-id="${safeId}" title="Send to Back" aria-label="Send ${safeTitleAttr} to back">↓</button>
           </div>
         </div>
       `;
@@ -132,10 +155,9 @@ export class LayersPanel {
       .join('');
 
     // Attach click events
-    container.querySelectorAll('.layer-item').forEach((item) => {
-      item.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('.btn-layer-action')) return;
-        const id = item.getAttribute('data-layer-id');
+    container.querySelectorAll('.layer-item-select').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-layer-id');
         if (id) {
           this.callbacks.onSelectElement?.(id);
           this.callbacks.onFocusElement?.(id);

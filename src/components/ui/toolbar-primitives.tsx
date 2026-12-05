@@ -167,6 +167,7 @@ export const ToolbarButton = React.forwardRef<HTMLButtonElement, ToolbarButtonPr
           }}
           onFocus={(e) => {
             setHoveredId(itemId);
+            show(e.currentTarget);
             onFocus?.(e);
           }}
           onBlur={(e) => {
@@ -267,6 +268,7 @@ export function ToolSlotButton({
         }}
         onFocus={(e) => {
           setHoveredId(itemId);
+          show(e.currentTarget);
           onFocus?.(e);
         }}
         onBlur={(e) => {

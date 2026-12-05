@@ -221,6 +221,7 @@ function useStudioTheme(): 'dark' | 'light' {
 function ThemeHalfCircleIcon() {
   return (
     <svg
+      aria-hidden="true"
       viewBox="0 0 24 24"
       width={16}
       height={16}
@@ -324,7 +325,7 @@ export function PrimaryMenubarRow() {
         onClick={() => cb?.onBackToDashboard?.()}
       />
       <div className="ns-tb-brand">
-        <img src="/icon.svg" alt="NullStudio" width={22} height={22} className="shrink-0" />
+        <img src="/icon.svg" alt="" aria-hidden="true" width={22} height={22} className="shrink-0" />
         <span className="ns-tb-brand-text">
           Null<span className="ns-tb-brand-accent">Studio</span>
         </span>
@@ -340,6 +341,8 @@ export function PrimaryMenubarRow() {
           <span
             id="brandPersistenceBadge"
             className="ns-tb-badge-synced"
+            role="status"
+            aria-live="polite"
             onMouseEnter={(e) => badgeTooltip.show(e.currentTarget)}
             onMouseLeave={badgeTooltip.hide}
           >
@@ -349,6 +352,8 @@ export function PrimaryMenubarRow() {
 
           <span
             id="docTitle"
+            role="textbox"
+            tabIndex={0}
             contentEditable
             suppressContentEditableWarning
             aria-label="Board name"
@@ -487,6 +492,8 @@ export function PrimaryMenubarRow() {
                 <span
                   id="navVotingBadge"
                   className="nav-badge-active"
+                  role="status"
+                  aria-live="polite"
                   style={{ display: 'none' }}
                 />
               </MenubarTrigger>
@@ -585,13 +592,14 @@ export function PrimaryMenubarRow() {
           />
 
           <div id="headerPresenceGroup" className="header-presence-group">
-            <div id="headerPresenceAvatars" className="header-avatar-stack" title="Active collaborators in this room">
+            <div id="headerPresenceAvatars" className="header-avatar-stack" role="img" title="Active collaborators in this room" aria-label={`${1 + state.peers.length} active collaborator${1 + state.peers.length === 1 ? '' : 's'} in this room`}>
               {[state.localUser, ...state.peers].slice(0, 4).map((u, idx) => (
                 <span
                   key={`${u.name}-${idx}`}
                   className="header-avatar-chip"
-                  style={{ background: sanitizeCssColor(u.color, '#3b82f6') }}
+                  style={{ background: sanitizeCssColor(u.color, '#2563eb') }}
                   title={u.name}
+                  aria-hidden="true"
                 >
                   {(u.name || 'U').trim().charAt(0).toUpperCase()}
                 </span>
@@ -619,10 +627,19 @@ export function PrimaryMenubarRow() {
                       : 'sync-offline'
               )}
               title="Open CRDT Sync & Conflict Debugger"
+              aria-label={`Sync status: ${
+                state.syncStatus === 'connected'
+                  ? 'Live Sync'
+                  : state.syncStatus === 'connecting'
+                    ? 'Connecting'
+                    : state.syncStatus === 'reconnecting'
+                      ? 'Reconnecting'
+                      : 'Offline Local'
+              }. Open sync debugger`}
               onClick={() => cb?.onToggleDebugger?.()}
             >
-              <span className="header-sync-dot" />
-              <span id="headerSyncStatusText">
+              <span className="header-sync-dot" aria-hidden="true" />
+              <span id="headerSyncStatusText" role="status" aria-live="polite">
                 {state.syncStatus === 'connected'
                   ? 'Live Sync'
                   : state.syncStatus === 'connecting'
@@ -710,6 +727,8 @@ export function WorkflowMenubarRow() {
           {res ? (
             <div
               id="execMonitorStatus"
+              role={res.success ? 'status' : 'alert'}
+              aria-live={res.success ? 'polite' : 'assertive'}
               className={cn('ns-tb-exec-status', res.success ? 'is-ok' : 'is-err')}
             >
               {res.success ? 'Passed' : 'Failed'} • {res.mode}: {res.stepsCompleted}/{res.totalSteps} steps ({res.durationMs}ms)

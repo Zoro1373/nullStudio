@@ -65,7 +65,7 @@ export class LaunchReel {
 
   private render(): void {
     this.container.innerHTML = `
-      <div id="launchReelOverlay" class="launch-reel-overlay" role="dialog" aria-label="Product launch preview">
+      <div id="launchReelOverlay" class="launch-reel-overlay" role="dialog" aria-modal="true" aria-label="Product launch preview">
         <!-- Beat 1a: Draw -->
         <div class="reel-scene reel-bg-blue" data-beat="beat-draw">
           <div class="reel-word-giant">Draw</div>
@@ -168,19 +168,19 @@ export class LaunchReel {
         <!-- Beat 5: Brand Reveal -->
         <div class="reel-scene reel-bg-obsidian" data-beat="beat-brand">
           <div class="reel-brand-lockup">
-            <img src="/icon.svg" alt="NullStudio" width="52" height="52" />
+            <img src="/icon.svg" alt="" aria-hidden="true" width="52" height="52" />
             <div class="reel-brand-title">Null<span class="reel-brand-accent">Studio</span><span class="reel-brand-slash">//</span></div>
           </div>
-          <div class="reel-sub-mono" style="color:#7C7F89;">
+          <div class="reel-sub-mono" style="color:#A6A8B1;">
             Offline-first canvas • Yjs CRDT • 60 fps
           </div>
         </div>
 
         <div class="reel-controls">
-          <div class="reel-progress-track">
+          <div class="reel-progress-track" aria-hidden="true">
             <div id="reelProgressFill" class="reel-progress-fill"></div>
           </div>
-          <button id="reelSkipBtn" class="reel-skip-btn">Skip Intro (Esc)</button>
+          <button type="button" id="reelSkipBtn" class="reel-skip-btn" aria-label="Skip intro animation">Skip Intro (Esc)</button>
         </div>
 
         <div class="reel-transition-aura" aria-hidden="true"></div>

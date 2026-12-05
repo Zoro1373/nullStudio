@@ -1124,5 +1124,19 @@ class CollaborativeCanvasApp {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  const skipLink = document.getElementById('globalSkipLink');
+  skipLink?.addEventListener('click', (e) => {
+    const landingVisible = document.getElementById('landingView')?.style.display !== 'none';
+    const dashVisible = document.getElementById('dashboardView')?.style.display !== 'none';
+    const target = landingVisible
+      ? document.getElementById('landingMain')
+      : dashVisible
+        ? document.getElementById('dashMainContent')
+        : document.getElementById('primaryCanvasContainer');
+    if (target) {
+      e.preventDefault();
+      target.focus({ preventScroll: false });
+    }
+  });
   new CollaborativeCanvasApp();
 });

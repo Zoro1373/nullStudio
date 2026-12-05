@@ -21,7 +21,47 @@ export class WorkflowUi {
   private aiAssistant: AIAssistant | null = null;
   private callbacks: WorkflowUiCallbacks;
   private isDlqOpen: boolean = false;
+  private isAiModalOpen: boolean = false;
+  private isTemplatesModalOpen: boolean = false;
   private execBarRoot: Root | null = null;
+  private lastDlqTriggerEl: HTMLElement | null = null;
+  private lastModalTriggerEl: HTMLElement | null = null;
+  private boundKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (this.isAiModalOpen) {
+        this.toggleAiModal(false);
+      } else if (this.isTemplatesModalOpen) {
+        this.toggleTemplatesModal(false);
+      } else if (this.isDlqOpen) {
+        this.toggleDlq(false);
+      }
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const activeModalId = this.isAiModalOpen
+      ? 'aiWorkflowModal'
+      : this.isTemplatesModalOpen
+        ? 'templatesGalleryModal'
+        : null;
+    if (!activeModalId) return;
+    const modal = document.getElementById(activeModalId);
+    if (!modal) return;
+    const focusables = Array.from(
+      modal.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   constructor(
     engine: WorkflowEngine,
@@ -63,6 +103,7 @@ export class WorkflowUi {
   }
 
   public destroy(): void {
+    window.removeEventListener('keydown', this.boundKeyDown);
     if (this.execBarRoot) {
       this.execBarRoot.unmount();
       this.execBarRoot = null;
@@ -114,24 +155,27 @@ export class WorkflowUi {
     // Dead-Letter Inbox Drawer
     let dlqDrawer = document.getElementById('dlqDrawer');
     if (!dlqDrawer) {
-      dlqDrawer = document.createElement('div');
+      dlqDrawer = document.createElement('aside');
       dlqDrawer.id = 'dlqDrawer';
       dlqDrawer.className = 'dlq-drawer';
+      dlqDrawer.setAttribute('aria-label', 'Dead-Letter Inbox Drawer');
+      dlqDrawer.setAttribute('aria-hidden', 'true');
+      dlqDrawer.setAttribute('inert', '');
       document.body.appendChild(dlqDrawer);
     }
 
     dlqDrawer.innerHTML = `
       <div class="dlq-drawer-header">
         <div class="dlq-header-title">
-          <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="2">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="2">
             <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
             <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
           </svg>
-          <h3>Dead-Letter Inbox</h3>
+          <h2>Dead-Letter Inbox</h2>
         </div>
         <div class="dlq-header-actions">
-          <button id="btnClearDlq" class="btn-text-sm" title="Clear all dead-letter items">Clear All</button>
-          <button id="btnCloseDlq" class="btn-close-drawer">&times;</button>
+          <button type="button" id="btnClearDlq" class="btn-text-sm" title="Clear all dead-letter items">Clear All</button>
+          <button type="button" id="btnCloseDlq" class="btn-close-drawer" aria-label="Close dead-letter inbox">&times;</button>
         </div>
       </div>
       <div class="dlq-drawer-body" id="dlqItemsContainer"></div>
@@ -143,21 +187,23 @@ export class WorkflowUi {
       aiModal = document.createElement('div');
       aiModal.id = 'aiWorkflowModal';
       aiModal.className = 'ai-modal-overlay';
+      aiModal.setAttribute('role', 'presentation');
       aiModal.style.display = 'none';
       document.body.appendChild(aiModal);
     }
 
     aiModal.innerHTML = `
-      <div class="ai-modal-card">
+      <div class="ai-modal-card" role="dialog" aria-modal="true" aria-labelledby="aiWorkflowModalTitle">
         <div class="ai-modal-header">
           <div class="ai-title">
-            <h3>Rule-Based Workflow Builder</h3>
+            <h2 id="aiWorkflowModalTitle">Rule-Based Workflow Builder</h2>
           </div>
-          <button id="btnCloseAiModal" class="btn-close-drawer">&times;</button>
+          <button type="button" id="btnCloseAiModal" class="btn-close-drawer" aria-label="Close workflow builder modal">&times;</button>
         </div>
         <div class="ai-modal-body">
           <p class="ai-subtitle">Describe steps to generate a heuristic DAG template of connected nodes on your canvas:</p>
-          <textarea id="aiPromptInput" class="ai-prompt-area" rows="3" placeholder="e.g. Customer onboarding pipeline with validation and Slack webhook"></textarea>
+          <label for="aiPromptInput" class="sr-only">Workflow step prompt</label>
+          <textarea id="aiPromptInput" class="ai-prompt-area" rows="3" aria-label="Workflow step prompt" placeholder="e.g. Customer onboarding pipeline with validation and Slack webhook"></textarea>
 
           <div class="ai-modal-options mt-2">
             <label class="checkbox-label">
@@ -168,16 +214,16 @@ export class WorkflowUi {
 
           <div class="ai-presets-group mt-3">
             <span class="preset-label">Quick Prompts:</span>
-            <button class="preset-chip" data-prompt="Customer onboarding pipeline with welcome email and Slack announcement">Customer Onboarding</button>
-            <button class="preset-chip" data-prompt="Online food delivery workflow with courier dispatch and GPS tracking">Food Delivery</button>
-            <button class="preset-chip" data-prompt="Incident alert escalation with PagerDuty SMS and Jira ticket">Datadog Incident Alert</button>
-            <button class="preset-chip" data-prompt="Payment processing with invoice PDF generation and tax receipt">Payment &amp; Receipts</button>
+            <button type="button" class="preset-chip" data-prompt="Customer onboarding pipeline with welcome email and Slack announcement">Customer Onboarding</button>
+            <button type="button" class="preset-chip" data-prompt="Online food delivery workflow with courier dispatch and GPS tracking">Food Delivery</button>
+            <button type="button" class="preset-chip" data-prompt="Incident alert escalation with PagerDuty SMS and Jira ticket">Datadog Incident Alert</button>
+            <button type="button" class="preset-chip" data-prompt="Payment processing with invoice PDF generation and tax receipt">Payment &amp; Receipts</button>
           </div>
 
-          <div id="aiPreviewContainer" class="ai-preview-box" style="display:none;"></div>
+          <div id="aiPreviewContainer" class="ai-preview-box" role="status" aria-live="polite" style="display:none;"></div>
 
           <div class="ai-modal-footer mt-3">
-            <button id="btnSubmitAiGenerate" class="btn-primary w-100">Generate Connected Workflow</button>
+            <button type="button" id="btnSubmitAiGenerate" class="btn-primary w-100">Generate Connected Workflow</button>
           </div>
         </div>
       </div>
@@ -189,6 +235,7 @@ export class WorkflowUi {
       tplModal = document.createElement('div');
       tplModal.id = 'templatesGalleryModal';
       tplModal.className = 'ai-modal-overlay';
+      tplModal.setAttribute('role', 'presentation');
       tplModal.style.display = 'none';
       document.body.appendChild(tplModal);
     }
@@ -199,12 +246,12 @@ export class WorkflowUi {
   private renderTemplatesModalContent(container: HTMLElement): void {
     const list = Object.entries(TEMPLATES_GALLERY);
     container.innerHTML = `
-      <div class="ai-modal-card templates-card">
+      <div class="ai-modal-card templates-card" role="dialog" aria-modal="true" aria-labelledby="templatesGalleryTitle">
         <div class="ai-modal-header">
           <div class="ai-title">
-            <h3>Studio Templates Gallery (${list.length})</h3>
+            <h2 id="templatesGalleryTitle">Studio Templates Gallery (${list.length})</h2>
           </div>
-          <button id="btnCloseTemplatesModal" class="btn-close-drawer">&times;</button>
+          <button type="button" id="btnCloseTemplatesModal" class="btn-close-drawer" aria-label="Close templates gallery">&times;</button>
         </div>
         <div class="ai-modal-body">
           <p class="ai-subtitle">Insert pre-built diagram and workflow templates non-destructively onto your canvas:</p>
@@ -246,6 +293,7 @@ export class WorkflowUi {
   }
 
   private setupListeners(): void {
+    window.addEventListener('keydown', this.boundKeyDown);
     document.getElementById('btnCloseDlq')?.addEventListener('click', () => {
       this.toggleDlq(false);
     });
@@ -299,29 +347,57 @@ export class WorkflowUi {
   }
 
   public toggleDlq(open: boolean): void {
+    if (open && !this.isDlqOpen && document.activeElement instanceof HTMLElement) {
+      this.lastDlqTriggerEl = document.activeElement;
+    }
     this.isDlqOpen = open;
     const drawer = document.getElementById('dlqDrawer');
     if (drawer) {
       drawer.classList.toggle('open', open);
-      if (open) this.renderDlqItems();
+      drawer.setAttribute('aria-hidden', String(!open));
+      drawer.toggleAttribute('inert', !open);
+      if (open) {
+        this.renderDlqItems();
+        drawer.querySelector<HTMLElement>('#btnCloseDlq')?.focus();
+      } else {
+        this.lastDlqTriggerEl?.focus();
+        this.lastDlqTriggerEl = null;
+      }
     }
   }
 
   public toggleAiModal(open: boolean): void {
+    if (open && !this.isAiModalOpen && document.activeElement instanceof HTMLElement) {
+      this.lastModalTriggerEl = document.activeElement;
+    }
+    this.isAiModalOpen = open;
     const modal = document.getElementById('aiWorkflowModal');
     if (modal) {
       modal.style.display = open ? 'flex' : 'none';
       if (open) {
         const input = document.getElementById('aiPromptInput') as HTMLTextAreaElement | null;
         if (input) input.focus();
+      } else {
+        this.lastModalTriggerEl?.focus();
+        this.lastModalTriggerEl = null;
       }
     }
   }
 
   public toggleTemplatesModal(open: boolean): void {
+    if (open && !this.isTemplatesModalOpen && document.activeElement instanceof HTMLElement) {
+      this.lastModalTriggerEl = document.activeElement;
+    }
+    this.isTemplatesModalOpen = open;
     const modal = document.getElementById('templatesGalleryModal');
     if (modal) {
       modal.style.display = open ? 'flex' : 'none';
+      if (open) {
+        modal.querySelector<HTMLElement>('#btnCloseTemplatesModal')?.focus();
+      } else {
+        this.lastModalTriggerEl?.focus();
+        this.lastModalTriggerEl = null;
+      }
     }
   }
 

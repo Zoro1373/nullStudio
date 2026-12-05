@@ -13,14 +13,14 @@ export interface LandingPageCallbacks {
 }
 
 const ICONS = {
-  grid: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
-  sync: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
-  workflow: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5 11 15.5"/><path d="M15.5 7.5 13 15.5"/></svg>',
-  diagram: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
-  database: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>',
-  export: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
-  sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
-  moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>'
+  grid: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
+  sync: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+  workflow: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5 11 15.5"/><path d="M15.5 7.5 13 15.5"/></svg>',
+  diagram: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  database: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>',
+  export: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  sun: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  moon: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>'
 };
 
 /* ---------- Procedural Sketch-to-Painting Engine (1000 x 560) ---------- */
@@ -178,39 +178,42 @@ export class LandingPage {
 
     this.container.innerHTML = `
       <div class="landing-root ns-landing">
-        <nav class="ns-nav" aria-label="Primary Navigation">
-          <div class="ns-nav-inner">
-            <a href="#top" class="ns-brand">
-              <img src="/icon.svg" alt="NullStudio" width="22" height="22" />
-              <span>null<span class="ns-brand-accent">studio</span></span>
-            </a>
+        <header>
+          <nav class="ns-nav" aria-label="Primary Navigation">
+            <div class="ns-nav-inner">
+              <a href="#top" class="ns-brand" aria-label="NullStudio Home">
+                <img src="/icon.svg" alt="" aria-hidden="true" width="22" height="22" />
+                <span>null<span class="ns-brand-accent">studio</span></span>
+              </a>
 
-            <div class="ns-nav-links">
-              <a href="#templates">Templates</a>
-              <a href="#layers3d">3D Engine</a>
-              <a href="#architecture">Specs</a>
-              <a href="#team">Teams</a>
+              <div class="ns-nav-links">
+                <a href="#templates">Templates</a>
+                <a href="#layers3d">3D Engine</a>
+                <a href="#architecture">Specs</a>
+                <a href="#team">Teams</a>
+              </div>
+
+              <div class="ns-nav-actions">
+                <button type="button" id="landingReplayIntro" class="ns-link-btn" title="Replay launch intro">Replay intro</button>
+                <button type="button" id="landingBtnDashboard" class="ns-link-btn">Dashboard</button>
+                <button type="button" id="landingThemeToggle" class="ns-icon-btn" title="Toggle theme" aria-label="Toggle light or dark theme" aria-pressed="${String(!isDark)}">
+                  ${isDark ? ICONS.sun : ICONS.moon}
+                </button>
+                <button type="button" id="landingBtnCreateNav" class="ns-pill-btn is-dark">Start a canvas</button>
+              </div>
             </div>
+            <div class="ns-scroll-progress" aria-hidden="true"></div>
+          </nav>
+        </header>
 
-            <div class="ns-nav-actions">
-              <button id="landingReplayIntro" class="ns-link-btn" title="Replay launch intro">Replay intro</button>
-              <button id="landingBtnDashboard" class="ns-link-btn">Dashboard</button>
-              <button id="landingThemeToggle" class="ns-icon-btn" title="Toggle theme" aria-label="Toggle theme">
-                ${isDark ? ICONS.sun : ICONS.moon}
-              </button>
-              <button id="landingBtnCreateNav" class="ns-pill-btn is-dark">Start a canvas</button>
-            </div>
-          </div>
-          <div class="ns-scroll-progress" aria-hidden="true"></div>
-        </nav>
-
+        <main id="landingMain" tabindex="-1">
         <!-- HERO: sticky 3D stage scrubbed by ScrollTrigger -->
-        <section id="top" class="ns-hero">
+        <section id="top" class="ns-hero" aria-label="Hero showcase">
           <div class="ns-stage">
             <div class="ns-ambient-orb" aria-hidden="true"></div>
 
-            <div class="ns-frame">
-              <canvas id="nsHeroCanvas"></canvas>
+            <div class="ns-frame" aria-hidden="true">
+              <canvas id="nsHeroCanvas" aria-hidden="true"></canvas>
 
               <div class="ns-depth-chip" style="left:22px;top:20px;">
                 <span class="ns-chip-dot"></span>
@@ -220,12 +223,12 @@ export class LandingPage {
                 <span>SpatialGrid • 0.06 ms</span>
               </div>
 
-              <span class="ns-cursor" style="left:22%;top:30%;background:#4f6bff;">
-                <svg class="ns-cursor-arrow" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3l7 18 3-7 7-3L3 3z"/></svg>
+              <span class="ns-cursor" style="left:22%;top:30%;background:#344cd9;">
+                <svg aria-hidden="true" class="ns-cursor-arrow" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3l7 18 3-7 7-3L3 3z"/></svg>
                 Mira
               </span>
-              <span class="ns-cursor" style="left:68%;top:58%;background:#12a36a;">
-                <svg class="ns-cursor-arrow" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3l7 18 3-7 7-3L3 3z"/></svg>
+              <span class="ns-cursor" style="left:68%;top:58%;background:#0d7a4f;">
+                <svg aria-hidden="true" class="ns-cursor-arrow" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3l7 18 3-7 7-3L3 3z"/></svg>
                 Arjun
               </span>
             </div>
@@ -233,13 +236,13 @@ export class LandingPage {
             <div class="ns-copy">
               <h1>
                 <span class="ns-line"><span>Draw together on</span></span>
-                <span class="ns-line"><span>a blank <span class="ns-morph" aria-live="polite"><span class="ns-morph-word"></span></span></span></span>
+                <span class="ns-line"><span>a blank <span class="sr-only">canvas</span><span class="ns-morph" aria-hidden="true"><span class="ns-morph-word"></span></span></span></span>
               </h1>
               <p class="ns-sub">
                 Templates to start fast. A shared CRDT canvas where your whole team sketches, diagrams, and runs workflows live.
               </p>
               <div class="ns-cta-row">
-                <button id="landingHeroCreate" class="ns-pill-btn is-dark">Start a canvas</button>
+                <button type="button" id="landingHeroCreate" class="ns-pill-btn is-dark">Start a canvas</button>
                 <a href="#templates" class="ns-pill-btn is-ghost" style="text-decoration:none;">Browse templates</a>
               </div>
             </div>
@@ -382,14 +385,14 @@ export class LandingPage {
               .map((key) => {
                 const tpl = TEMPLATES_GALLERY[key];
                 return `
-                  <div class="ns-card-3d ns-tpl-card" data-template-key="${key}" role="button" tabindex="0">
+                  <button type="button" class="ns-card-3d ns-tpl-card" style="text-align:left;font-family:inherit;color:inherit;" data-template-key="${key}" aria-label="Use ${tpl.title} template (${tpl.nodes.length} nodes)">
                     <div>
                       <div class="ns-tpl-badge">${tpl.category} • ${tpl.nodes.length} nodes</div>
                       <h3 style="margin-top:8px;">${tpl.title}</h3>
                       <p>${tpl.description}</p>
                     </div>
-                    <span class="ns-tpl-cta">Use template →</span>
-                  </div>
+                    <span class="ns-tpl-cta" aria-hidden="true">Use template →</span>
+                  </button>
                 `;
               })
               .join('')}
@@ -403,10 +406,11 @@ export class LandingPage {
             <span class="ns-line"><span class="ns-end-accent">Fill it in.</span></span>
           </h2>
           <div class="ns-end-actions">
-            <button id="landingFooterCreate" class="ns-pill-btn is-accent" style="padding:14px 32px;font-size:0.95rem;">Open nullstudio</button>
-            <button id="landingFooterDashboard" class="ns-pill-btn is-ghost" style="padding:14px 26px;font-size:0.95rem;">Open dashboard</button>
+            <button type="button" id="landingFooterCreate" class="ns-pill-btn is-accent" style="padding:14px 32px;font-size:0.95rem;">Open nullstudio</button>
+            <button type="button" id="landingFooterDashboard" class="ns-pill-btn is-ghost" style="padding:14px 26px;font-size:0.95rem;">Open dashboard</button>
           </div>
         </section>
+        </main>
 
         <footer class="ns-footer">
           <span>nullstudio • v2.0</span>
@@ -439,6 +443,7 @@ export class LandingPage {
       const btn = document.getElementById('landingThemeToggle');
       if (btn) {
         btn.innerHTML = next === 'dark' ? ICONS.sun : ICONS.moon;
+        btn.setAttribute('aria-pressed', String(next === 'light'));
       }
     });
 
@@ -845,6 +850,10 @@ export class LandingPage {
     const target = parseFloat(el.dataset.countTo || '0');
     const decimals = parseInt(el.dataset.countDecimals || '0', 10);
     const suffix = el.dataset.countSuffix || '';
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      el.textContent = `${target.toFixed(decimals)}${suffix}`;
+      return;
+    }
     const obj = { val: 0 };
 
     gsap.to(obj, {

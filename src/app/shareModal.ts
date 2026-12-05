@@ -26,6 +26,8 @@ export async function openShareManagerModal(
     return;
   }
 
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
   const existingBackdrop = document.getElementById('roomShareModalBackdrop');
   existingBackdrop?.remove();
 
@@ -38,11 +40,11 @@ export async function openShareManagerModal(
   dialog.className = 'studio-modal';
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-label', 'Share Board Access');
+  dialog.setAttribute('aria-labelledby', 'shareModalTitle');
 
   dialog.innerHTML = `
       <div class="studio-modal-header">
-        <h3 class="studio-modal-title">Share Board &amp; Permissions</h3>
+        <h3 id="shareModalTitle" class="studio-modal-title">Share Board &amp; Permissions</h3>
         <button type="button" id="shareModalCloseBtn" class="studio-modal-close" aria-label="Close share dialog">&times;</button>
       </div>
       <div class="studio-modal-body">
@@ -59,7 +61,7 @@ export async function openShareManagerModal(
           </select>
         </div>
         <button type="button" id="shareCreateBtn" class="studio-modal-btn studio-modal-btn-primary">Create &amp; Copy Share Link</button>
-        <div id="shareCreatedBox" style="display:none;font-size:0.75rem;word-break:break-all;padding:8px;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-app);"></div>
+        <div id="shareCreatedBox" role="status" aria-live="polite" style="display:none;font-size:0.75rem;word-break:break-all;padding:8px;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-app);"></div>
         <div style="font-size:0.76rem;font-weight:600;color:var(--text-secondary);margin-top:4px;">Issued Share Links</div>
         <div id="shareLinksList" style="max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
           <span style="font-size:0.75rem;color:var(--text-muted);">Loading links...</span>
@@ -73,12 +75,42 @@ export async function openShareManagerModal(
   backdrop.appendChild(dialog);
   document.body.appendChild(backdrop);
 
-  const closeModal = () => backdrop.remove();
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  document.addEventListener('keydown', onKeyDown, true);
+
+  const closeModal = () => {
+    document.removeEventListener('keydown', onKeyDown, true);
+    backdrop.remove();
+    previousFocus?.focus();
+  };
   dialog.querySelector('#shareModalCloseBtn')?.addEventListener('click', closeModal);
   dialog.querySelector('#shareDoneBtn')?.addEventListener('click', closeModal);
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) closeModal();
   });
+  dialog.querySelector<HTMLElement>('#shareRoleSelect')?.focus();
 
   const renderShares = async () => {
     const listEl = dialog.querySelector('#shareLinksList');

@@ -117,20 +117,22 @@ export class PresentationMode {
     this.presentationBar = document.createElement('div');
     this.presentationBar.id = 'presentationControlBar';
     this.presentationBar.className = 'presentation-control-bar';
+    this.presentationBar.setAttribute('role', 'region');
+    this.presentationBar.setAttribute('aria-label', 'Presentation Controls');
 
     this.presentationBar.innerHTML = `
       <div class="pres-bar-left">
-        <span class="pres-badge">● Presenting</span>
+        <span class="pres-badge" role="status" aria-live="polite">● Presenting</span>
         <span id="presSlideTitle" class="pres-title">Slide Title</span>
       </div>
       <div class="pres-bar-center">
-        <button id="presBtnPrev" class="pres-btn" title="Previous Slide (← / PageUp)">◀</button>
-        <span id="presSlideCounter" class="pres-counter">1 / ${this.slides.length}</span>
-        <button id="presBtnNext" class="pres-btn" title="Next Slide (→ / PageDown / Space)">▶</button>
+        <button type="button" id="presBtnPrev" class="pres-btn" title="Previous Slide (← / PageUp)" aria-label="Previous slide">◀</button>
+        <span id="presSlideCounter" class="pres-counter" aria-live="polite">1 / ${this.slides.length}</span>
+        <button type="button" id="presBtnNext" class="pres-btn" title="Next Slide (→ / PageDown / Space)" aria-label="Next slide">▶</button>
       </div>
       <div class="pres-bar-right">
-        <button id="presBtnNotes" class="pres-btn-notes" title="Toggle Speaker Notes">📝 Notes</button>
-        <button id="presBtnExit" class="pres-btn-exit" title="Exit Presentation (Esc)">✕ Exit</button>
+        <button type="button" id="presBtnNotes" class="pres-btn-notes" title="Toggle Speaker Notes" aria-label="View speaker notes">📝 Notes</button>
+        <button type="button" id="presBtnExit" class="pres-btn-exit" title="Exit Presentation (Esc)" aria-label="Exit presentation">✕ Exit</button>
       </div>
     `;
 

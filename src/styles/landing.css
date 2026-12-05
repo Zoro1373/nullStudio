@@ -7,13 +7,15 @@
   --ns-paper: #fbf8f1;
   --ns-ink: #1b1a17;
   --ns-accent: #ff5a36;
+  --ns-accent-ink: #ff7a59;
+  --ns-accent-btn: #c93614;
   --ns-accent-soft: rgba(255, 90, 54, 0.14);
   --ns-bg: #0e1015;
   --ns-surface: rgba(24, 26, 33, 0.78);
   --ns-surface-solid: #16181f;
   --ns-surface-elevated: rgba(32, 35, 44, 0.88);
   --ns-text: #f4f1ea;
-  --ns-text-muted: #9ca0ad;
+  --ns-text-muted: #a2a6b3;
   --ns-border: rgba(244, 241, 234, 0.11);
   --ns-border-strong: rgba(244, 241, 234, 0.2);
   --ns-nav-bg: rgba(14, 16, 21, 0.68);
@@ -34,11 +36,13 @@
 
 [data-theme="light"] .landing-root.ns-landing {
   --ns-bg: #fbf8f1;
-  --ns-surface: rgba(255, 255, 255, 0.82);
+  --ns-surface: rgba(255, 255, 255, 0.86);
   --ns-surface-solid: #ffffff;
-  --ns-surface-elevated: rgba(255, 255, 255, 0.94);
+  --ns-surface-elevated: rgba(255, 255, 255, 0.96);
   --ns-text: #1b1a17;
-  --ns-text-muted: #5c584f;
+  --ns-text-muted: #524e45;
+  --ns-accent-ink: #b83214;
+  --ns-accent-btn: #c93614;
   --ns-border: rgba(27, 26, 23, 0.11);
   --ns-border-strong: rgba(27, 26, 23, 0.22);
   --ns-nav-bg: rgba(251, 248, 241, 0.76);
@@ -82,7 +86,7 @@
 }
 
 .ns-brand-accent {
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
 }
 
 .ns-nav-links {
@@ -176,9 +180,9 @@
 }
 
 .ns-pill-btn.is-accent {
-  background: var(--ns-accent);
+  background: var(--ns-accent-btn);
   color: #ffffff;
-  box-shadow: 0 14px 32px -10px rgba(255, 90, 54, 0.55);
+  box-shadow: 0 14px 32px -10px rgba(201, 54, 20, 0.55);
 }
 
 .ns-pill-btn.is-ghost {
@@ -223,7 +227,7 @@
   font-family: "Bodoni Moda", Didot, Georgia, serif;
   font-style: italic;
   font-weight: 600;
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
   padding: 0 0.05em;
 }
 
@@ -428,7 +432,7 @@
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
   margin-bottom: 14px;
 }
 
@@ -535,7 +539,7 @@
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
 }
 
 .ns-layer-title {
@@ -651,7 +655,7 @@
   align-items: center;
   justify-content: center;
   background: var(--ns-accent-soft);
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
   margin-bottom: 14px;
   transform: translateZ(14px);
 }
@@ -682,7 +686,7 @@
 }
 
 .ns-stat-num.is-accent {
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
 }
 
 .ns-stat-label {
@@ -712,7 +716,7 @@
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 600;
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -720,7 +724,7 @@
 .ns-tpl-cta {
   font-size: 0.84rem;
   font-weight: 600;
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -745,7 +749,7 @@
 }
 
 .ns-end-accent {
-  color: var(--ns-accent);
+  color: var(--ns-accent-ink);
 }
 
 .ns-end-actions {
@@ -921,6 +925,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .landing-root.ns-landing {
+    scroll-behavior: auto;
+  }
   #landingView.is-reel-staged,
   #landingView.is-reel-entering {
     opacity: 1 !important;
@@ -932,4 +939,9 @@
   .ns-stack-rig {
     transform: none !important;
   }
+}
+
+.landing-root :focus-visible {
+  outline: 2px solid var(--ns-accent-ink);
+  outline-offset: 2px;
 }

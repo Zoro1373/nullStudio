@@ -34,12 +34,19 @@ export class CollaborationUi {
   private activePanel: 'none' | 'comments' | 'voting' | 'tasks' | 'timeline' | 'notifications' = 'none';
   private activeElementId: string | null = null;
   private notifications: AppNotification[] = [];
+  private lastTriggerEl: HTMLElement | null = null;
+  private boundKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.activePanel !== 'none') {
+      this.closePanel();
+    }
+  };
 
   constructor(store: CRDTStore, _callbacks: CollaborationUiCallbacks = {}) {
     this.store = store;
     this.initNotifications();
     this.renderContainers();
     this.setupSubscriptions();
+    window.addEventListener('keydown', this.boundKeyDown);
   }
 
   private initNotifications(): void {
@@ -66,11 +73,17 @@ export class CollaborationUi {
     if (this.activePanel === panel) {
       this.closePanel();
     } else {
+      if (this.activePanel === 'none' && document.activeElement instanceof HTMLElement) {
+        this.lastTriggerEl = document.activeElement;
+      }
       this.activePanel = panel;
       const drawer = document.getElementById('collabDrawer');
       if (drawer) {
         drawer.classList.add('open');
+        drawer.setAttribute('aria-hidden', 'false');
+        drawer.toggleAttribute('inert', false);
         this.renderPanelContent();
+        drawer.querySelector<HTMLElement>('#btnCloseCollabDrawer')?.focus();
       }
     }
   }
@@ -80,7 +93,11 @@ export class CollaborationUi {
     const drawer = document.getElementById('collabDrawer');
     if (drawer) {
       drawer.classList.remove('open');
+      drawer.setAttribute('aria-hidden', 'true');
+      drawer.toggleAttribute('inert', true);
     }
+    this.lastTriggerEl?.focus();
+    this.lastTriggerEl = null;
   }
 
   public getUnreadNotificationCount(): number {
@@ -90,9 +107,12 @@ export class CollaborationUi {
   private renderContainers(): void {
     let drawer = document.getElementById('collabDrawer');
     if (!drawer) {
-      drawer = document.createElement('div');
+      drawer = document.createElement('aside');
       drawer.id = 'collabDrawer';
       drawer.className = 'collab-drawer';
+      drawer.setAttribute('aria-label', 'Collaboration Drawer');
+      drawer.setAttribute('aria-hidden', 'true');
+      drawer.setAttribute('inert', '');
       document.body.appendChild(drawer);
     }
   }
@@ -145,10 +165,10 @@ export class CollaborationUi {
     container.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <span class="drawer-icon">💬</span>
-          <h3>Object Comments</h3>
+          <span class="drawer-icon" aria-hidden="true">💬</span>
+          <h2>Object Comments</h2>
         </div>
-        <button id="btnCloseCollabDrawer" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseCollabDrawer" class="btn-close-drawer" aria-label="Close comments drawer">&times;</button>
       </div>
       <div class="drawer-body">
         ${
@@ -207,8 +227,8 @@ export class CollaborationUi {
 
                   <!-- Reply input -->
                   <div class="reply-input-box">
-                    <input type="text" class="input-reply" placeholder="Reply to ${escapeHtml(c.authorName)}..." data-reply-to="${escapeHtml(c.id)}" />
-                    <button class="btn-send-reply" data-comment-id="${escapeHtml(c.id)}">Reply</button>
+                    <input type="text" class="input-reply" placeholder="Reply to ${escapeHtml(c.authorName)}..." aria-label="Reply to ${escapeHtml(c.authorName)}" data-reply-to="${escapeHtml(c.id)}" />
+                    <button type="button" class="btn-send-reply" data-comment-id="${escapeHtml(c.id)}">Reply</button>
                   </div>
                 </div>
               `
@@ -218,8 +238,9 @@ export class CollaborationUi {
           </div>
 
           <div class="new-comment-section">
-            <textarea id="txtNewComment" class="comment-textarea" placeholder="Add a comment... (Type @ to mention)"></textarea>
-            <button id="btnSubmitComment" class="btn-primary w-100 mt-2">Post Comment</button>
+            <label for="txtNewComment" class="sr-only">New comment</label>
+            <textarea id="txtNewComment" class="comment-textarea" placeholder="Add a comment... (Type @ to mention)" aria-label="Add a new comment"></textarea>
+            <button type="button" id="btnSubmitComment" class="btn-primary w-100 mt-2">Post Comment</button>
           </div>
         `
         }
@@ -283,36 +304,36 @@ export class CollaborationUi {
     container.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <span class="drawer-icon">🗳️</span>
-          <h3>Team Voting System</h3>
+          <span class="drawer-icon" aria-hidden="true">🗳️</span>
+          <h2>Team Voting System</h2>
         </div>
-        <button id="btnCloseCollabDrawer" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseCollabDrawer" class="btn-close-drawer" aria-label="Close voting drawer">&times;</button>
       </div>
       <div class="drawer-body">
         ${
           !session || !session.active
             ? `
           <div class="voting-setup-card">
-            <h4>Start a New Voting Session</h4>
+            <h3>Start a New Voting Session</h3>
             <p class="text-muted">Give every participant dots to prioritize ideas, features, or design options.</p>
             <div class="form-group mt-3">
-              <label>Topic / Question:</label>
+              <label for="txtVoteTitle">Topic / Question:</label>
               <input type="text" id="txtVoteTitle" class="input-form" value="Prioritize Top Sprint Features" />
             </div>
             <div class="form-group mt-2">
-              <label>Max Votes Per Person:</label>
+              <label for="numMaxVotes">Max Votes Per Person:</label>
               <input type="number" id="numMaxVotes" class="input-form" value="5" min="1" max="20" />
             </div>
-            <button id="btnStartVoting" class="btn-primary w-100 mt-3">Start Voting Session</button>
+            <button type="button" id="btnStartVoting" class="btn-primary w-100 mt-3">Start Voting Session</button>
           </div>
         `
             : `
           <div class="voting-active-card">
             <div class="voting-status-header">
-              <span class="badge-active-vote">● Active Session</span>
-              <button id="btnEndVoting" class="btn-danger-sm">End Session</button>
+              <span class="badge-active-vote" role="status" aria-live="polite">● Active Session</span>
+              <button type="button" id="btnEndVoting" class="btn-danger-sm">End Session</button>
             </div>
-            <h4 class="mt-2">${escapeHtml(session.title)}</h4>
+            <h3 class="mt-2">${escapeHtml(session.title)}</h3>
             <p class="text-dim">Max ${session.maxVotesPerUser} votes per person. Click + on any card to vote.</p>
           </div>
 
@@ -417,24 +438,24 @@ export class CollaborationUi {
     container.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <span class="drawer-icon">📌</span>
-          <h3>Task Inspector & Backlog</h3>
+          <span class="drawer-icon" aria-hidden="true">📌</span>
+          <h2>Task Inspector & Backlog</h2>
         </div>
-        <button id="btnCloseCollabDrawer" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseCollabDrawer" class="btn-close-drawer" aria-label="Close task inspector drawer">&times;</button>
       </div>
       <div class="drawer-body">
         ${
           el
             ? `
           <div class="task-editor-card">
-            <h5>Assign Task to Selected Node</h5>
+            <h3>Assign Task to Selected Node</h3>
             <div class="form-group mt-2">
-              <label>Task Title:</label>
+              <label for="taskTitle">Task Title:</label>
               <input type="text" id="taskTitle" class="input-form" value="${escapeHtml(task?.title || el.text.slice(0, 40))}" />
             </div>
             <div class="form-row mt-2">
               <div class="form-col">
-                <label>Assignee:</label>
+                <label for="taskAssignee">Assignee:</label>
                 <select id="taskAssignee" class="input-form">
                   <option value="Alice (Client A)" ${task?.assignee?.includes('Alice') ? 'selected' : ''}>Alice (Client A)</option>
                   <option value="Bob (Client B)" ${task?.assignee?.includes('Bob') ? 'selected' : ''}>Bob (Client B)</option>
@@ -443,7 +464,7 @@ export class CollaborationUi {
                 </select>
               </div>
               <div class="form-col">
-                <label>Priority:</label>
+                <label for="taskPriority">Priority:</label>
                 <select id="taskPriority" class="input-form">
                   <option value="low" ${task?.priority === 'low' ? 'selected' : ''}>Low</option>
                   <option value="medium" ${!task || task?.priority === 'medium' ? 'selected' : ''}>Medium</option>
@@ -454,7 +475,7 @@ export class CollaborationUi {
             </div>
             <div class="form-row mt-2">
               <div class="form-col">
-                <label>Status:</label>
+                <label for="taskStatus">Status:</label>
                 <select id="taskStatus" class="input-form">
                   <option value="backlog" ${task?.status === 'backlog' ? 'selected' : ''}>Backlog</option>
                   <option value="todo" ${!task || task?.status === 'todo' ? 'selected' : ''}>To Do</option>
@@ -464,11 +485,11 @@ export class CollaborationUi {
                 </select>
               </div>
               <div class="form-col">
-                <label>Due Date:</label>
+                <label for="taskDueDate">Due Date:</label>
                 <input type="date" id="taskDueDate" class="input-form" value="${escapeHtml(task?.dueDate || '')}" />
               </div>
             </div>
-            <button id="btnSaveTask" class="btn-primary w-100 mt-3">Save Task Assignment</button>
+            <button type="button" id="btnSaveTask" class="btn-primary w-100 mt-3">Save Task Assignment</button>
           </div>
         `
             : `
@@ -536,10 +557,10 @@ export class CollaborationUi {
     container.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <span class="drawer-icon">📜</span>
-          <h3>Board Activity Timeline</h3>
+          <span class="drawer-icon" aria-hidden="true">📜</span>
+          <h2>Board Activity Timeline</h2>
         </div>
-        <button id="btnCloseCollabDrawer" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseCollabDrawer" class="btn-close-drawer" aria-label="Close activity timeline drawer">&times;</button>
       </div>
       <div class="drawer-body">
         <div class="timeline-stream">
@@ -575,12 +596,12 @@ export class CollaborationUi {
     container.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <span class="drawer-icon">🔔</span>
-          <h3>Notification Center</h3>
+          <span class="drawer-icon" aria-hidden="true">🔔</span>
+          <h2>Notification Center</h2>
         </div>
         <div class="drawer-actions">
-          <button id="btnMarkAllRead" class="btn-text-sm">Mark all read</button>
-          <button id="btnCloseCollabDrawer" class="btn-close-drawer">&times;</button>
+          <button type="button" id="btnMarkAllRead" class="btn-text-sm">Mark all read</button>
+          <button type="button" id="btnCloseCollabDrawer" class="btn-close-drawer" aria-label="Close notifications drawer">&times;</button>
         </div>
       </div>
       <div class="drawer-body">

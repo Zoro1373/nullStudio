@@ -6,6 +6,12 @@ export class SyncDebuggerDrawer {
   private container: HTMLElement;
   private store: CRDTStore;
   private isOpen: boolean = false;
+  private lastTriggerEl: HTMLElement | null = null;
+  private boundKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.isOpen) {
+      this.close();
+    }
+  };
   private currentState: SyncDebugState;
   private boundResolveConflict = (e: Event) => {
     const { id, keepOther } = (e as CustomEvent).detail;
@@ -20,12 +26,16 @@ export class SyncDebuggerDrawer {
     const existing = document.getElementById('syncDebuggerDrawer');
     if (existing) existing.remove();
 
-    this.container = document.createElement('div');
+    this.container = document.createElement('aside');
     this.container.id = 'syncDebuggerDrawer';
     this.container.className = 'sync-debugger-drawer';
+    this.container.setAttribute('aria-label', 'CRDT Sync and Conflict Debugger');
+    this.container.setAttribute('aria-hidden', 'true');
+    this.container.setAttribute('inert', '');
     document.body.appendChild(this.container);
 
     this.render();
+    window.addEventListener('keydown', this.boundKeyDown);
 
     this.store.onSyncDebugChange((state) => {
       this.currentState = state;
@@ -38,39 +48,50 @@ export class SyncDebuggerDrawer {
   }
 
   public destroy(): void {
+    window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('resolve-conflict', this.boundResolveConflict);
     this.container.remove();
   }
 
   public toggle(): void {
-    this.isOpen = !this.isOpen;
-    this.container.classList.toggle('open', this.isOpen);
     if (this.isOpen) {
-      this.updateContent();
+      this.close();
+    } else {
+      this.open();
     }
   }
 
   public open(): void {
+    if (!this.isOpen && document.activeElement instanceof HTMLElement) {
+      this.lastTriggerEl = document.activeElement;
+    }
     this.isOpen = true;
     this.container.classList.add('open');
+    this.container.setAttribute('aria-hidden', 'false');
+    this.container.toggleAttribute('inert', false);
     this.updateContent();
+    this.container.querySelector<HTMLElement>('#btnCloseDebugger')?.focus();
   }
 
   public close(): void {
     this.isOpen = false;
     this.container.classList.remove('open');
+    this.container.setAttribute('aria-hidden', 'true');
+    this.container.toggleAttribute('inert', true);
+    this.lastTriggerEl?.focus();
+    this.lastTriggerEl = null;
   }
 
   private render(): void {
     this.container.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title-group">
-          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" fill="none" stroke-width="2">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" fill="none" stroke-width="2">
             <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
           </svg>
-          <span class="drawer-title">CRDT Sync & Conflict Debugger</span>
+          <h2 class="drawer-title">CRDT Sync &amp; Conflict Debugger</h2>
         </div>
-        <button id="btnCloseDebugger" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseDebugger" class="btn-close-drawer" aria-label="Close sync debugger">&times;</button>
       </div>
 
       <div class="drawer-body">
@@ -83,7 +104,7 @@ export class SyncDebuggerDrawer {
 
         <!-- Connection & Transports -->
         <div class="debug-section">
-          <h4 class="debug-heading">Transports & Persistence</h4>
+          <h3 class="debug-heading">Transports & Persistence</h3>
           <div class="transport-grid">
             <div class="transport-card">
               <div class="transport-label">Primary WebSocket Relay</div>
@@ -92,7 +113,7 @@ export class SyncDebuggerDrawer {
             <div class="transport-card">
               <div class="transport-label">Secondary WebRTC P2P</div>
               <div class="transport-val" id="dbgWebrtcStatus">Inactive</div>
-              <button id="dbgBtnToggleWebrtc" class="btn-micro-action">Toggle WebRTC</button>
+              <button type="button" id="dbgBtnToggleWebrtc" class="btn-micro-action">Toggle WebRTC</button>
             </div>
             <div class="transport-card">
               <div class="transport-label">IndexedDB Persistence</div>
@@ -107,20 +128,20 @@ export class SyncDebuggerDrawer {
 
         <!-- Tier A2: Network Controls Panel -->
         <div class="debug-section">
-          <h4 class="debug-heading">Network Controls</h4>
+          <h3 class="debug-heading">Network Controls</h3>
           <div class="chaos-buttons-grid">
-            <button id="dbgChaosNormal" class="btn-chaos active">Normal</button>
-            <button id="dbgChaosOffline" class="btn-chaos">Simulate Offline</button>
-            <button id="dbgChaosFlaky" class="btn-chaos">Flaky Network</button>
-            <button id="dbgChaosReconnect" class="btn-chaos">Force Reconnect</button>
+            <button type="button" id="dbgChaosNormal" class="btn-chaos active">Normal</button>
+            <button type="button" id="dbgChaosOffline" class="btn-chaos">Simulate Offline</button>
+            <button type="button" id="dbgChaosFlaky" class="btn-chaos">Flaky Network</button>
+            <button type="button" id="dbgChaosReconnect" class="btn-chaos">Force Reconnect</button>
           </div>
         </div>
 
         <!-- Tier A3: Version Snapshots & History Slider -->
         <div class="debug-section">
           <div class="section-title-row">
-            <h4 class="debug-heading">Version Snapshots & History (Tier A3)</h4>
-            <button id="dbgBtnTakeSnapshot" class="btn-micro-action">+ Take Snapshot</button>
+            <h3 class="debug-heading">Version Snapshots & History (Tier A3)</h3>
+            <button type="button" id="dbgBtnTakeSnapshot" class="btn-micro-action">+ Take Snapshot</button>
           </div>
           <div id="dbgSnapshotList" class="snapshot-list">
             <div class="empty-state">No saved snapshots yet. Take one to scrub history.</div>
@@ -130,7 +151,7 @@ export class SyncDebuggerDrawer {
         <!-- Active Conflicts Section -->
         <div class="debug-section">
           <div class="section-title-row">
-            <h4 class="debug-heading">Active Scalar Conflicts (<span id="dbgConflictCount">0</span>)</h4>
+            <h3 class="debug-heading">Active Scalar Conflicts (<span id="dbgConflictCount">0</span>)</h3>
           </div>
           <div id="dbgConflictList" class="conflict-list">
             <div class="empty-state">No active scalar conflicts detected.</div>
@@ -140,7 +161,7 @@ export class SyncDebuggerDrawer {
         <!-- Live Merge Log Section (Deep Observer) -->
         <div class="debug-section">
           <div class="section-title-row">
-            <h4 class="debug-heading">Live CRDT Merge Log</h4>
+            <h3 class="debug-heading">Live CRDT Merge Log</h3>
             <span class="text-subtle">Last Sync: <span id="dbgLastSync">Just now</span></span>
           </div>
           <div id="dbgMergeLog" class="merge-log-list">
@@ -200,11 +221,12 @@ export class SyncDebuggerDrawer {
 
     if (webrtcEl) {
       webrtcEl.textContent = this.currentState.webrtcActive ? 'Active (P2P Mesh)' : 'Inactive';
-      webrtcEl.style.color = this.currentState.webrtcActive ? '#10b981' : '#94a3b8';
+      webrtcEl.style.color = this.currentState.webrtcActive ? 'var(--accent-emerald)' : 'var(--text-secondary)';
     }
 
     if (toggleWebrtcBtn) {
       toggleWebrtcBtn.textContent = this.currentState.webrtcActive ? 'Disable WebRTC' : 'Enable WebRTC';
+      toggleWebrtcBtn.setAttribute('aria-pressed', String(this.currentState.webrtcActive));
     }
 
     if (idbEl) {
@@ -213,7 +235,7 @@ export class SyncDebuggerDrawer {
 
     if (pendingEl) {
       pendingEl.textContent = `${this.currentState.pendingChanges} mutation(s) uncommitted`;
-      pendingEl.style.color = this.currentState.pendingChanges > 0 ? '#f59e0b' : '#10b981';
+      pendingEl.style.color = this.currentState.pendingChanges > 0 ? 'var(--accent-amber)' : 'var(--accent-emerald)';
     }
 
     if (lastSyncEl) {

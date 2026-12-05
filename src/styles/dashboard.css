@@ -6,13 +6,15 @@
   --dash-paper: #fbf8f1;
   --dash-ink: #1b1a17;
   --dash-accent: #ff5a36;
+  --dash-accent-ink: #ff7a59;
+  --dash-accent-btn: #c93614;
   --dash-accent-soft: rgba(255, 90, 54, 0.14);
   --dash-bg: #0e1015;
   --dash-sidebar-bg: rgba(20, 22, 29, 0.88);
   --dash-surface: rgba(24, 26, 33, 0.82);
   --dash-surface-elevated: rgba(34, 37, 47, 0.92);
   --dash-text: #f4f1ea;
-  --dash-text-muted: #9ca0ad;
+  --dash-text-muted: #a2a6b3;
   --dash-border: rgba(244, 241, 234, 0.11);
   --dash-border-strong: rgba(244, 241, 234, 0.22);
   --dash-shadow: 0 24px 60px -22px rgba(0, 0, 0, 0.55);
@@ -30,10 +32,12 @@
 [data-theme="light"] .dash-root {
   --dash-bg: #fbf8f1;
   --dash-sidebar-bg: rgba(255, 255, 255, 0.78);
-  --dash-surface: rgba(255, 255, 255, 0.86);
+  --dash-surface: rgba(255, 255, 255, 0.9);
   --dash-surface-elevated: #ffffff;
   --dash-text: #1b1a17;
-  --dash-text-muted: #5c584f;
+  --dash-text-muted: #524e45;
+  --dash-accent-ink: #b83214;
+  --dash-accent-btn: #c93614;
   --dash-border: rgba(27, 26, 23, 0.1);
   --dash-border-strong: rgba(27, 26, 23, 0.22);
   --dash-shadow: 0 22px 54px -22px rgba(27, 26, 23, 0.18);
@@ -125,7 +129,7 @@
 }
 
 .dash-brand-accent {
-  color: var(--dash-accent);
+  color: var(--dash-accent-ink);
 }
 
 .dash-collapse-btn {
@@ -377,7 +381,7 @@
   padding: 0 18px;
   border-radius: 999px;
   border: none;
-  background: var(--dash-accent);
+  background: var(--dash-accent-btn);
   color: #ffffff;
   font-family: inherit;
   font-size: 0.85rem;
@@ -447,7 +451,7 @@
   padding: 0 18px;
   border-radius: 999px;
   border: none;
-  background: var(--dash-accent);
+  background: var(--dash-accent-btn);
   color: #ffffff;
   font-family: inherit;
   font-size: 0.84rem;
@@ -489,7 +493,7 @@
   font-family: "Bodoni Moda", Didot, Georgia, serif;
   font-style: italic;
   font-weight: 600;
-  color: var(--dash-accent);
+  color: var(--dash-accent-ink);
 }
 
 .dash-header-sub {
@@ -594,7 +598,7 @@
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--dash-accent);
+  color: var(--dash-accent-ink);
 }
 
 .tgh-overlay-heading {
@@ -788,6 +792,26 @@
   padding: 44px 24px;
   text-align: center;
   color: var(--dash-text-muted);
+}
+
+.board-card-open-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 12px;
+}
+
+.dash-root :focus-visible {
+  outline: 2px solid var(--dash-accent-ink);
+  outline-offset: 2px;
 }
 
 @media (max-width: 820px) {

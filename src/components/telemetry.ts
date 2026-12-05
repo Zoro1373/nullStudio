@@ -127,13 +127,13 @@ export class TelemetryHUD {
         <div class="hud-header">
           <div class="hud-header-left">
             <span class="hud-title">REALTIME TELEMETRY</span>
-            <div id="hudStatusBadge" class="status-pill status-connecting">
-              <span class="status-dot"></span>
+            <div id="hudStatusBadge" class="status-pill status-connecting" role="status" aria-live="polite">
+              <span class="status-dot" aria-hidden="true"></span>
               <span id="hudStatusText">Connecting</span>
             </div>
             <span id="hudCollapsedSummary" class="hud-collapsed-summary">60 FPS • 16.6ms</span>
           </div>
-          <button id="btnCollapseHud" class="btn-hud-toggle" title="Minimize / Expand Telemetry HUD">▾</button>
+          <button type="button" id="btnCollapseHud" class="btn-hud-toggle" title="Minimize / Expand Telemetry HUD" aria-label="Toggle Telemetry HUD" aria-expanded="true" aria-controls="hudBodyContent">▾</button>
         </div>
 
         <div id="hudBodyContent" class="hud-body">
@@ -169,10 +169,10 @@ export class TelemetryHUD {
           </div>
 
           <div class="hud-controls">
-            <button id="hudToggleCulling" class="hud-btn active" title="Toggle frustum culling on/off">
+            <button type="button" id="hudToggleCulling" class="hud-btn active" title="Toggle frustum culling on/off" aria-pressed="true">
               Culling: ON
             </button>
-            <button id="hudToggleOffline" class="hud-btn hud-btn-offline" title="Simulate dropping/reconnecting network">
+            <button type="button" id="hudToggleOffline" class="hud-btn hud-btn-offline" title="Simulate dropping/reconnecting network" aria-pressed="false">
               Simulate Offline
             </button>
           </div>
@@ -197,9 +197,10 @@ export class TelemetryHUD {
     const toggleBtn = this.container.querySelector('#btnCollapseHud') as HTMLButtonElement | null;
     const toggleCollapse = (e: Event) => {
       e.stopPropagation();
-      card?.classList.toggle('collapsed');
+      const collapsed = card?.classList.toggle('collapsed') ?? false;
       if (toggleBtn) {
-        toggleBtn.textContent = card?.classList.contains('collapsed') ? '▸' : '▾';
+        toggleBtn.textContent = collapsed ? '▸' : '▾';
+        toggleBtn.setAttribute('aria-expanded', String(!collapsed));
       }
     };
     toggleBtn?.addEventListener('click', toggleCollapse);
@@ -223,7 +224,8 @@ export class TelemetryHUD {
   private updateFpsDisplay(fps: number, frameTimeMs: number): void {
     if (this.elFps) {
       this.elFps.textContent = `${fps}`;
-      this.elFps.style.color = fps >= 55 ? '#10b981' : (fps >= 30 ? '#f59e0b' : '#ef4444');
+      this.elFps.style.color =
+        fps >= 55 ? 'var(--accent-emerald)' : fps >= 30 ? 'var(--accent-amber)' : 'var(--accent-rose)';
     }
     const drawMs = this.liveDrawTimeMs;
     const drawLabel = `${drawMs.toFixed(1)}ms draw`;
@@ -237,7 +239,12 @@ export class TelemetryHUD {
     if (this.elBudgetBar) {
       const pct = Math.min(100, Math.max(8, Math.round((frameTimeMs / 16.7) * 100)));
       this.elBudgetBar.style.width = `${pct}%`;
-      this.elBudgetBar.style.backgroundColor = frameTimeMs <= 17.5 ? '#10b981' : (frameTimeMs <= 33 ? '#f59e0b' : '#ef4444');
+      this.elBudgetBar.style.backgroundColor =
+        frameTimeMs <= 17.5
+          ? 'var(--accent-emerald)'
+          : frameTimeMs <= 33
+            ? 'var(--accent-amber)'
+            : 'var(--accent-rose)';
     }
   }
 

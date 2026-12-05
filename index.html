@@ -12,80 +12,85 @@
   <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:ital,opsz,wght@1,6..96,500;1,6..96,600&family=Caveat:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Merriweather:wght@400;700&family=Playfair+Display:wght@600;700&family=Poppins:wght@400;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
+  <a href="#mainContent" id="globalSkipLink" class="skip-to-main">Skip to main content</a>
   <!-- Kinetic Launch Intro Reel -->
   <div id="launchReelContainer"></div>
 
   <div id="landingView"></div>
   <div id="dashboardView" style="display:none;"></div>
   <div id="canvasView" class="app-root" style="display:none;">
+    <h1 class="sr-only">NullStudio Collaborative Canvas Workspace</h1>
     <!-- Top Toolbar Navigation -->
-    <header id="primaryToolbarContainer" class="app-header"></header>
+    <header id="primaryToolbarContainer" class="app-header" aria-label="Workspace Toolbar"></header>
 
     <!-- Split Workspace -->
-    <main class="canvas-workspace" id="splitWorkspace">
+    <main class="canvas-workspace" id="splitWorkspace" aria-label="Collaborative Canvas Workspace" tabindex="-1">
       <!-- Collapsible Left Studio Rail + Floating Slide-Out Drawer -->
       <div id="studioRailContainer" class="studio-rail-mount"></div>
 
       <!-- Primary Client (Alice) -->
-      <section class="client-pane" id="primaryClientPanel">
+      <section class="client-pane" id="primaryClientPanel" aria-label="Primary Client Canvas">
         <div class="client-identity-tag">
-          <span class="user-avatar" style="background:#3b82f6;">A</span>
+          <span class="user-avatar" style="background:#2563eb;" aria-hidden="true">A</span>
           <span class="user-name">Client A (Alice)</span>
           <span class="client-origin-pill">Local Origin</span>
         </div>
 
-        <div class="canvas-viewport-wrapper" id="primaryCanvasContainer">
-          <canvas id="gpu-stage" class="gpu-stage-canvas"></canvas>
-          <canvas id="overlay-stage" class="canvas-viewport overlay-stage-canvas"></canvas>
+        <p id="canvasKeyboardHint" class="sr-only">
+          Interactive whiteboard canvas. Use toolbar buttons or keyboard shortcuts: V for Select, N for Sticky Note, R for Rectangle, C for Circle, T for Text, L for Connector, H or Arrow keys to pan, 0 to fit all objects to screen, and Escape to clear selection.
+        </p>
+        <div class="canvas-viewport-wrapper" id="primaryCanvasContainer" role="region" tabindex="0" aria-label="Interactive whiteboard canvas" aria-describedby="canvasKeyboardHint">
+          <canvas id="gpu-stage" class="gpu-stage-canvas" aria-hidden="true"></canvas>
+          <canvas id="overlay-stage" class="canvas-viewport overlay-stage-canvas" aria-hidden="true"></canvas>
         </div>
 
         <!-- Positioned Text Editor Overlay for in-place note editing -->
-        <textarea id="textEditorOverlay" class="canvas-text-overlay" style="display:none;" spellcheck="false"></textarea>
+        <textarea id="textEditorOverlay" class="canvas-text-overlay" style="display:none;" spellcheck="false" aria-label="In-place canvas element text editor"></textarea>
 
         <!-- Live Telemetry HUD -->
         <div id="primaryHudContainer" class="telemetry-overlay"></div>
 
         <!-- Floating Zoom Controls -->
         <div id="canvasZoomBar" class="canvas-zoom-bar" role="group" aria-label="Canvas Zoom Controls">
-          <button id="btnZoomOut" class="zoom-btn" title="Zoom Out (-)">−</button>
-          <span id="zoomReadout" class="zoom-readout" title="Current Zoom">100%</span>
-          <button id="btnZoomIn" class="zoom-btn" title="Zoom In (+)">+</button>
-          <button id="btnZoomFit" class="zoom-btn" title="Fit to Content (0)">Fit</button>
+          <button type="button" id="btnZoomOut" class="zoom-btn" title="Zoom Out (-)" aria-label="Zoom Out">−</button>
+          <button type="button" id="zoomReadout" class="zoom-readout" title="Current Zoom (Click to reset to 100%)">100%</button>
+          <button type="button" id="btnZoomIn" class="zoom-btn" title="Zoom In (+)" aria-label="Zoom In">+</button>
+          <button type="button" id="btnZoomFit" class="zoom-btn" title="Fit to Content (0)" aria-label="Fit canvas to content">Fit</button>
         </div>
       </section>
 
       <!-- Secondary Client (Bob) for Dual-Client Mode Live Demo -->
-      <section class="client-pane secondary-pane" id="secondaryClientPanel" style="display:none;">
+      <section class="client-pane secondary-pane" id="secondaryClientPanel" aria-label="Peer Replica Client Canvas" style="display:none;">
         <div class="client-identity-tag">
           <div class="identity-left">
-            <span class="user-avatar" style="background:#ec4899;">B</span>
+            <span class="user-avatar" style="background:#be185d;" aria-hidden="true">B</span>
             <span class="user-name">Client B (Bob)</span>
             <span class="client-origin-pill">Peer Replica</span>
           </div>
           <div class="identity-actions">
-            <button id="secBtnAddNote" class="btn-micro" title="Add Note as Bob">+ Note</button>
-            <button id="secBtnAddBox" class="btn-micro" title="Add Box as Bob">+ Box</button>
-            <button id="secBtnAddCircle" class="btn-micro" title="Add Circle as Bob">+ Circle</button>
-            <button id="secBtnAddText" class="btn-micro" title="Add Text as Bob">+ Text</button>
-            <button id="secBtnConnect" class="btn-micro" title="Connect elements as Bob">&rarr; Connect</button>
-            <button id="secBtnDelete" class="btn-micro" title="Delete Bob's selected element">Del</button>
-            <button id="secBtnUndo" class="btn-micro" title="Undo Bob's action only">Undo</button>
-            <button id="secBtnRedo" class="btn-micro" title="Redo Bob's action">Redo</button>
-            <button id="secBtnFit" class="btn-micro" title="Fit Bob's view to content">Fit</button>
+            <button type="button" id="secBtnAddNote" class="btn-micro" title="Add Note as Bob">+ Note</button>
+            <button type="button" id="secBtnAddBox" class="btn-micro" title="Add Box as Bob">+ Box</button>
+            <button type="button" id="secBtnAddCircle" class="btn-micro" title="Add Circle as Bob">+ Circle</button>
+            <button type="button" id="secBtnAddText" class="btn-micro" title="Add Text as Bob">+ Text</button>
+            <button type="button" id="secBtnConnect" class="btn-micro" title="Connect elements as Bob">&rarr; Connect</button>
+            <button type="button" id="secBtnDelete" class="btn-micro" title="Delete Bob's selected element">Del</button>
+            <button type="button" id="secBtnUndo" class="btn-micro" title="Undo Bob's action only">Undo</button>
+            <button type="button" id="secBtnRedo" class="btn-micro" title="Redo Bob's action">Redo</button>
+            <button type="button" id="secBtnFit" class="btn-micro" title="Fit Bob's view to content">Fit</button>
           </div>
         </div>
 
-        <div class="canvas-viewport-wrapper" id="secondaryCanvasContainer">
-          <canvas id="gpu-stage-secondary" class="gpu-stage-canvas"></canvas>
-          <canvas id="overlay-stage-secondary" class="canvas-viewport overlay-stage-canvas"></canvas>
+        <div class="canvas-viewport-wrapper" id="secondaryCanvasContainer" role="region" tabindex="0" aria-label="Secondary peer replica canvas" aria-describedby="canvasKeyboardHint">
+          <canvas id="gpu-stage-secondary" class="gpu-stage-canvas" aria-hidden="true"></canvas>
+          <canvas id="overlay-stage-secondary" class="canvas-viewport overlay-stage-canvas" aria-hidden="true"></canvas>
         </div>
-        <textarea id="secondaryTextEditorOverlay" class="canvas-text-overlay" style="display:none;" spellcheck="false"></textarea>
+        <textarea id="secondaryTextEditorOverlay" class="canvas-text-overlay" style="display:none;" spellcheck="false" aria-label="Peer replica in-place element text editor"></textarea>
         <div id="secondaryHudContainer" class="telemetry-overlay"></div>
       </section>
     </main>
 
     <!-- Bottom Quick Help Bar -->
-    <footer class="shortcuts-footer">
+    <footer class="shortcuts-footer" aria-label="Workspace keyboard shortcuts">
       <div class="shortcut-item"><kbd>V</kbd> Select</div>
       <div class="shortcut-item"><kbd>N</kbd> Sticky</div>
       <div class="shortcut-item"><kbd>R</kbd> Box</div>
@@ -97,7 +102,7 @@
       <div class="shortcut-item"><kbd>Ctrl</kbd>+<kbd>Y</kbd> Redo</div>
       <div class="shortcut-item"><kbd>Del</kbd> Delete</div>
       <div class="shortcut-item"><kbd>Esc</kbd> Deselect</div>
-      <div class="shortcut-item" id="btnFitFooter" style="cursor:pointer; color:#60a5fa;" title="Fit whole process to screen"><kbd style="color:#60a5fa; border-color:#3b82f6;">0</kbd> Fit Process</div>
+      <button type="button" class="shortcut-item shortcut-fit-btn" id="btnFitFooter" title="Fit whole process to screen (0)"><kbd aria-hidden="true">0</kbd> Fit Process</button>
       <div class="footer-separator"></div>
       <div class="shortcut-item text-dim">Scroll to Zoom &bull; Double-click to Edit</div>
     </footer>

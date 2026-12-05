@@ -34,18 +34,18 @@ const USER_STORAGE_KEY = 'obsidian-studio-user';
 const WORKSPACES = ['Core Studio', 'Architecture Lab', 'Sprint Planning'];
 
 const DASH_ICONS = {
-  recent: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
-  shared: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
-  activity: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
-  templates: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>',
-  settings: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
-  sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
-  moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
-  bell: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
-  plus: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
-  chevronLeft: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
-  chevronRight: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
-  trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>'
+  recent: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
+  shared: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  activity: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+  templates: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>',
+  settings: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  sun: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  moon: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  bell: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+  plus: '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  chevronLeft: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
+  chevronRight: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+  trash: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>'
 };
 
 function formatRelativeTimestamp(ts: number): string {
@@ -321,17 +321,17 @@ export class DashboardView {
         <aside class="dash-sidebar ${this.sidebarCollapsed ? 'collapsed' : ''}" aria-label="Workspace Sidebar">
           <div class="dash-top">
             <div class="dash-brand-row">
-              <button id="dashGoLanding" class="dash-brand-btn" title="Back to Landing Page">
-                <img src="/icon.svg" alt="NullStudio" width="22" height="22" />
+              <button type="button" id="dashGoLanding" class="dash-brand-btn" title="Back to Landing Page" aria-label="NullStudio Home">
+                <img src="/icon.svg" alt="" aria-hidden="true" width="22" height="22" />
                 <span class="dash-label">null<span class="dash-brand-accent">studio</span></span>
               </button>
-              <button id="dashCollapseSidebar" class="dash-collapse-btn" title="${this.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="Toggle sidebar">
+              <button type="button" id="dashCollapseSidebar" class="dash-collapse-btn" title="${this.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${this.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${String(!this.sidebarCollapsed)}">
                 ${this.sidebarCollapsed ? DASH_ICONS.chevronRight : DASH_ICONS.chevronLeft}
               </button>
             </div>
 
-            <button id="dashWorkspaceSwitcher" class="dash-ws-switcher" title="Switch workspace">
-              <div class="dash-ws-avatar">${escapeHtml(this.activeWorkspace[0] || 'C')}</div>
+            <button type="button" id="dashWorkspaceSwitcher" class="dash-ws-switcher" title="Switch workspace">
+              <div class="dash-ws-avatar" aria-hidden="true">${escapeHtml(this.activeWorkspace[0] || 'C')}</div>
               <div class="dash-ws-meta">
                 <div style="font-size:0.84rem;font-weight:600;line-height:1.2;">${escapeHtml(this.activeWorkspace)}</div>
                 <div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--dash-text-muted);margin-top:2px;">Switch workspace</div>
@@ -340,32 +340,32 @@ export class DashboardView {
 
             <div class="dash-sidebar-kicker">Studio</div>
 
-            <nav class="dash-nav">
-              <button class="dash-nav-item ${this.activeTab === 'recent' ? 'active' : ''}" data-tab="recent">
-                <span style="display:inline-flex;width:16px;justify-content:center;">${DASH_ICONS.recent}</span><span class="dash-label">Recent boards</span>
+            <nav class="dash-nav" aria-label="Dashboard Sections">
+              <button type="button" class="dash-nav-item ${this.activeTab === 'recent' ? 'active' : ''}" data-tab="recent" ${this.activeTab === 'recent' ? 'aria-current="page"' : ''}>
+                <span style="display:inline-flex;width:16px;justify-content:center;" aria-hidden="true">${DASH_ICONS.recent}</span><span class="dash-label">Recent boards</span>
               </button>
-              <button class="dash-nav-item ${this.activeTab === 'shared' ? 'active' : ''}" data-tab="shared">
-                <span style="display:inline-flex;width:16px;justify-content:center;">${DASH_ICONS.shared}</span><span class="dash-label">Shared boards</span>
+              <button type="button" class="dash-nav-item ${this.activeTab === 'shared' ? 'active' : ''}" data-tab="shared" ${this.activeTab === 'shared' ? 'aria-current="page"' : ''}>
+                <span style="display:inline-flex;width:16px;justify-content:center;" aria-hidden="true">${DASH_ICONS.shared}</span><span class="dash-label">Shared boards</span>
               </button>
-              <button class="dash-nav-item ${this.activeTab === 'activity' ? 'active' : ''}" data-tab="activity">
-                <span style="display:inline-flex;width:16px;justify-content:center;">${DASH_ICONS.activity}</span><span class="dash-label">Team activity</span>
+              <button type="button" class="dash-nav-item ${this.activeTab === 'activity' ? 'active' : ''}" data-tab="activity" ${this.activeTab === 'activity' ? 'aria-current="page"' : ''}>
+                <span style="display:inline-flex;width:16px;justify-content:center;" aria-hidden="true">${DASH_ICONS.activity}</span><span class="dash-label">Team activity</span>
               </button>
-              <button class="dash-nav-item ${this.activeTab === 'templates' ? 'active' : ''}" data-tab="templates">
-                <span style="display:inline-flex;width:16px;justify-content:center;">${DASH_ICONS.templates}</span><span class="dash-label">Templates</span>
+              <button type="button" class="dash-nav-item ${this.activeTab === 'templates' ? 'active' : ''}" data-tab="templates" ${this.activeTab === 'templates' ? 'aria-current="page"' : ''}>
+                <span style="display:inline-flex;width:16px;justify-content:center;" aria-hidden="true">${DASH_ICONS.templates}</span><span class="dash-label">Templates</span>
               </button>
-              <button class="dash-nav-item ${this.activeTab === 'settings' ? 'active' : ''}" data-tab="settings">
-                <span style="display:inline-flex;width:16px;justify-content:center;">${DASH_ICONS.settings}</span><span class="dash-label">Settings</span>
+              <button type="button" class="dash-nav-item ${this.activeTab === 'settings' ? 'active' : ''}" data-tab="settings" ${this.activeTab === 'settings' ? 'aria-current="page"' : ''}>
+                <span style="display:inline-flex;width:16px;justify-content:center;" aria-hidden="true">${DASH_ICONS.settings}</span><span class="dash-label">Settings</span>
               </button>
             </nav>
           </div>
 
           <div class="dash-sidebar-footer">
             <div class="dash-user-card">
-              <div class="dash-ws-avatar">${escapeHtml((userName[0] || 'A').toUpperCase())}</div>
+              <div class="dash-ws-avatar" aria-hidden="true">${escapeHtml((userName[0] || 'A').toUpperCase())}</div>
               <div class="dash-user-meta">
                 <div style="font-size:0.82rem;font-weight:600;line-height:1.2;">${safeUserName}</div>
-                <div style="font-family:var(--font-mono);font-size:0.69rem;color:${this.loadError ? 'var(--accent-rose)' : '#12a36a'};display:flex;align-items:center;gap:6px;margin-top:3px;">
-                  <span class="dash-status-dot" style="${this.loadError ? 'background:var(--accent-rose);' : ''}"></span>${this.loadError ? 'Server offline' : 'CRDT ready'}
+                <div style="font-family:var(--font-mono);font-size:0.69rem;color:${this.loadError ? 'var(--accent-rose)' : 'var(--accent-success)'};display:flex;align-items:center;gap:6px;margin-top:3px;" role="status" aria-live="polite">
+                  <span class="dash-status-dot" aria-hidden="true" style="${this.loadError ? 'background:var(--accent-rose);' : 'background:var(--accent-success);'}"></span>${this.loadError ? 'Server offline' : 'CRDT ready'}
                 </div>
               </div>
             </div>
@@ -379,21 +379,21 @@ export class DashboardView {
             </div>
 
             <div class="dash-topbar-actions">
-              <button id="dashBackLandingBtn" class="dash-ghost-pill" title="Back to Hero Landing">← Hero</button>
-              <button id="dashThemeBtn" class="dash-icon-pill" title="Toggle theme" aria-label="Toggle theme">
+              <button type="button" id="dashBackLandingBtn" class="dash-ghost-pill" title="Back to Hero Landing">← Hero</button>
+              <button type="button" id="dashThemeBtn" class="dash-icon-pill" title="Toggle theme" aria-label="Toggle light or dark theme" aria-pressed="${String(!isDark)}">
                 ${isDark ? DASH_ICONS.sun : DASH_ICONS.moon}
               </button>
-              <button id="dashNotifBtn" class="dash-icon-pill" title="Notifications" aria-label="Notifications">
+              <button type="button" id="dashNotifBtn" class="dash-icon-pill" title="Notifications" aria-label="Notifications" aria-expanded="${String(this.showNotifications)}" aria-controls="dashNotifPopover">
                 ${DASH_ICONS.bell}
                 ${notifItems.length > 0 ? '<span class="dash-notif-dot" aria-hidden="true"></span>' : ''}
               </button>
-              <button id="dashNewBoardBtn" class="dash-primary-pill" ${this.isCreating ? 'disabled' : ''}>
+              <button type="button" id="dashNewBoardBtn" class="dash-primary-pill" ${this.isCreating ? 'disabled' : ''}>
                 ${DASH_ICONS.plus}
                 <span>${this.isCreating ? 'Creating...' : 'New board'}</span>
               </button>
               ${
                 this.showNotifications
-                  ? `<div class="dash-notif-popover">
+                  ? `<div id="dashNotifPopover" class="dash-notif-popover" role="region" aria-label="Notifications and sync status">
                       <div style="font-weight:600;font-size:0.88rem;margin-bottom:8px;">Notifications & Sync Status</div>
                       <div style="font-size:0.75rem;color:var(--dash-text-muted);padding-bottom:8px;border-bottom:1px solid var(--dash-border);">
                         ${this.loadError ? `Server unreachable: ${escapeHtml(this.loadError)}` : `Connected to room server (${this.boards.length} room${this.boards.length === 1 ? '' : 's'})`}
@@ -418,7 +418,7 @@ export class DashboardView {
             </div>
           </header>
 
-          <main class="dash-content">
+          <main id="dashMainContent" class="dash-content" tabindex="-1">
             <div class="dash-content-inner">
               ${this.renderTabContent()}
             </div>
@@ -437,7 +437,7 @@ export class DashboardView {
     const q = this.searchQuery.trim().toLowerCase();
 
     if (this.isLoading) {
-      return `<div class="dash-empty-state">Loading workspace boards...</div>`;
+      return `<div class="dash-empty-state" role="status" aria-live="polite">Loading workspace boards...</div>`;
     }
 
     if (this.activeTab === 'templates') {
@@ -484,13 +484,13 @@ export class DashboardView {
                     const t = TEMPLATES_GALLERY[key];
                     const preview = this.getTemplatePreview(key, idx);
                     return `
-                      <div class="board-card dash-template-card" data-template="${escapeHtml(key)}">
-                        <div class="board-thumb"><img src="${preview}" alt="${escapeHtml(t.title)}" /></div>
+                      <button type="button" class="board-card dash-template-card" style="text-align:left;font-family:inherit;color:inherit;" data-template="${escapeHtml(key)}" aria-label="Create board from ${escapeHtml(t.title)} template (${t.nodes.length} nodes)">
+                        <div class="board-thumb"><img src="${preview}" alt="" aria-hidden="true" /></div>
                         <div>
                           <div style="font-weight:600;font-size:0.95rem;">${escapeHtml(t.title)}</div>
                           <div style="font-size:0.78rem;color:var(--dash-text-muted);margin-top:4px;">${escapeHtml(t.category || 'Blueprint')} • ${t.nodes.length} nodes</div>
                         </div>
-                      </div>
+                      </button>
                     `;
                   })
                   .join('')}
@@ -543,9 +543,9 @@ export class DashboardView {
             <p class="dash-header-sub">Workspace: ${escapeHtml(this.activeWorkspace)}</p>
           </div>
         </div>
-        <div class="dash-empty-state">
+        <div class="dash-empty-state" role="alert" aria-live="assertive">
           <p style="margin-bottom:14px;color:var(--accent-rose);">Failed to load rooms from server: ${escapeHtml(this.loadError)}</p>
-          <button id="dashRetryLoadBtn" class="dash-primary-pill">Retry Connection</button>
+          <button type="button" id="dashRetryLoadBtn" class="dash-primary-pill">Retry Connection</button>
         </div>
       `;
     }
@@ -642,22 +642,24 @@ export class DashboardView {
                   const preview = this.getBoardPreview(b, idx);
                   const canDelete = b.role === 'owner' || b.role === 'admin';
                   return `
-                    <div class="board-card dash-open-board-btn" data-board="${escapeHtml(b.id)}">
+                    <div class="board-card" data-board="${escapeHtml(b.id)}">
                       ${
                         canDelete
-                          ? `<button class="board-delete-btn dash-delete-board-btn" data-board="${escapeHtml(b.id)}" title="Delete board" aria-label="Delete ${escapeHtml(b.name)}">
+                          ? `<button type="button" class="board-delete-btn dash-delete-board-btn" data-board="${escapeHtml(b.id)}" title="Delete board" aria-label="Delete ${escapeHtml(b.name)}">
                               ${DASH_ICONS.trash}
                             </button>`
                           : ''
                       }
-                      <div class="board-thumb"><img src="${preview}" alt="${escapeHtml(b.name)}" /></div>
-                      <div>
-                        <div style="font-weight:600;font-size:0.95rem;">${escapeHtml(b.name)}</div>
-                        <div class="board-meta" style="margin-top:6px;">
-                          <span>${escapeHtml(b.updatedAt)}</span>
-                          <span>${escapeHtml(b.role.toUpperCase())} • ${b.shared ? 'Shared' : 'Private'}${b.activePeers > 0 ? ` • ${b.activePeers} live` : ''}</span>
+                      <button type="button" class="board-card-open-trigger dash-open-board-btn" data-board="${escapeHtml(b.id)}" aria-label="Open board ${escapeHtml(b.name)}">
+                        <div class="board-thumb"><img src="${preview}" alt="" aria-hidden="true" /></div>
+                        <div>
+                          <div style="font-weight:600;font-size:0.95rem;">${escapeHtml(b.name)}</div>
+                          <div class="board-meta" style="margin-top:6px;">
+                            <span>${escapeHtml(b.updatedAt)}</span>
+                            <span>${escapeHtml(b.role.toUpperCase())} • ${b.shared ? 'Shared' : 'Private'}${b.activePeers > 0 ? ` • ${b.activePeers} live` : ''}</span>
+                          </div>
                         </div>
-                      </div>
+                      </button>
                     </div>
                   `;
                 })
@@ -728,8 +730,9 @@ export class DashboardView {
       if (useBtn) useBtn.disabled = !item || this.isCreating;
 
       if (mode === 'boards') {
-        this.container.querySelectorAll<HTMLElement>('.dash-open-board-btn').forEach((card) => {
-          card.classList.toggle('is-selected', Boolean(item && card.getAttribute('data-board') === item.id));
+        this.container.querySelectorAll<HTMLElement>('.dash-open-board-btn').forEach((btn) => {
+          const card = btn.closest<HTMLElement>('.board-card') || btn;
+          card.classList.toggle('is-selected', Boolean(item && btn.getAttribute('data-board') === item.id));
         });
       }
     };

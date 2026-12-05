@@ -94,6 +94,7 @@ function openModalInternal(config: NormalizedModalConfig): Promise<boolean | str
       inputEl = document.createElement('input');
       inputEl.type = 'text';
       inputEl.className = 'studio-modal-input';
+      inputEl.setAttribute('aria-label', config.placeholder || config.title);
       inputEl.value = config.defaultValue;
       if (config.placeholder) {
         inputEl.placeholder = config.placeholder;

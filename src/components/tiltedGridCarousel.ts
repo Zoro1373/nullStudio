@@ -350,6 +350,7 @@ export class TiltedGridCarousel {
       for (let k = 0; k < SLICES; k++) {
         const slice = document.createElement('div');
         slice.className = 'tgh-slice';
+        slice.setAttribute('aria-hidden', 'true');
         if (k === 0) slice.classList.add('is-first');
         if (k === SLICES - 1) slice.classList.add('is-last');
         slice.style.left = this.u((aspectRatio - share) / 2);
@@ -359,6 +360,7 @@ export class TiltedGridCarousel {
 
         const imgEl = document.createElement('img');
         imgEl.draggable = false;
+        imgEl.alt = '';
         imgEl.className = 'tgh-slice-img';
         imgEl.style.left = this.u(-k * share);
         imgEl.style.width = this.u(aspectRatio);
@@ -410,7 +412,7 @@ export class TiltedGridCarousel {
       if (imgEl && item && imgEl.dataset.src !== item.src) {
         imgEl.dataset.src = item.src;
         imgEl.src = item.src;
-        imgEl.alt = k === 0 ? item.alt ?? item.label : '';
+        imgEl.alt = '';
       }
       const slice = slices[k];
       if (slice) {

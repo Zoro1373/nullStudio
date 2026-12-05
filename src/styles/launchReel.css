@@ -224,7 +224,7 @@
   border-bottom: 1px solid rgba(237, 237, 239, 0.08);
   font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: #7C7F89;
+  color: #A6A8B1;
 }
 
 .reel-code-dots {
@@ -352,7 +352,7 @@
   font-family: var(--font-mono);
   font-size: 0.72em;
   font-weight: 500;
-  color: #7C7F89;
+  color: #A6A8B1;
   margin-left: 8px;
 }
 
@@ -399,5 +399,17 @@
 
 .reel-skip-btn:hover {
   background: #202226;
-  border-color: #3B82F6;
+  border-color: #60A5FA;
+}
+
+.reel-skip-btn:focus-visible {
+  outline: 2px solid #60A5FA;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reel-progress-fill,
+  .reel-skip-btn {
+    transition: none;
+  }
 }

@@ -50,7 +50,7 @@ code, pre, kbd, .font-mono, .hud-value, .stat-num, .dlq-timestamp {
 
 .app-header .accent-gold,
 .app-header .accent-text {
-  color: var(--accent-primary);
+  color: var(--accent-primary-ink);
 }
 
 .app-header .badge-offline-first {
@@ -201,7 +201,7 @@ code, pre, kbd, .font-mono, .hud-value, .stat-num, .dlq-timestamp {
 }
 .selection-count-pill {
   background: var(--bg-surface-elevated);
-  color: var(--accent-primary);
+  color: var(--accent-primary-ink);
   border: 1px solid var(--border-subtle);
 }
 .btn-ctx {
@@ -243,7 +243,7 @@ code, pre, kbd, .font-mono, .hud-value, .stat-num, .dlq-timestamp {
 }
 .hud-btn.active {
   background: var(--bg-surface-elevated);
-  color: var(--accent-primary);
+  color: var(--accent-primary-ink);
   border-color: var(--accent-primary);
 }
 
@@ -352,13 +352,20 @@ code, pre, kbd, .font-mono, .hud-value, .stat-num, .dlq-timestamp {
   color: var(--text-main);
 }
 .zoom-readout {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 0.74rem;
   color: var(--text-main);
-  padding: 0 8px;
+  padding: 2px 8px;
   min-width: 48px;
   text-align: center;
+}
+.zoom-readout:hover {
+  background: var(--bg-surface-hover);
 }
 
 /* =====================================================================
@@ -370,8 +377,10 @@ a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible,
+[contenteditable="true"]:focus-visible,
+[role="button"]:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--accent-primary-ink, var(--accent-primary));
   outline-offset: 2px;
 }
 

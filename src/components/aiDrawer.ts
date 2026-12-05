@@ -15,6 +15,12 @@ export class AiDrawer {
   private assistant: AIAssistant;
   private callbacks: AiDrawerCallbacks;
   private isOpen: boolean = false;
+  private lastTriggerEl: HTMLElement | null = null;
+  private boundKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.isOpen) {
+      this.toggle(false);
+    }
+  };
 
   private detectedDuplicates: DuplicateGroup[] = [];
   private extractedTasks: TaskData[] = [];
@@ -24,13 +30,26 @@ export class AiDrawer {
     this.assistant = assistant;
     this.callbacks = callbacks;
     this.render();
+    window.addEventListener('keydown', this.boundKeyDown);
   }
 
   public toggle(open?: boolean): boolean {
-    this.isOpen = open !== undefined ? open : !this.isOpen;
+    const nextOpen = open !== undefined ? open : !this.isOpen;
+    if (nextOpen && !this.isOpen && document.activeElement instanceof HTMLElement) {
+      this.lastTriggerEl = document.activeElement;
+    }
+    this.isOpen = nextOpen;
     const drawer = document.getElementById('aiAssistantDrawer');
     if (drawer) {
       drawer.classList.toggle('open', this.isOpen);
+      drawer.setAttribute('aria-hidden', String(!this.isOpen));
+      drawer.toggleAttribute('inert', !this.isOpen);
+      if (this.isOpen) {
+        drawer.querySelector<HTMLElement>('.ai-tab-btn.active, #btnCloseAiDrawer')?.focus();
+      } else {
+        this.lastTriggerEl?.focus();
+        this.lastTriggerEl = null;
+      }
     }
     return this.isOpen;
   }
@@ -38,87 +57,92 @@ export class AiDrawer {
   private render(): void {
     let drawer = document.getElementById('aiAssistantDrawer');
     if (!drawer) {
-      drawer = document.createElement('div');
+      drawer = document.createElement('aside');
       drawer.id = 'aiAssistantDrawer';
       drawer.className = 'ai-drawer';
+      drawer.setAttribute('aria-label', 'Canvas Synthesis Drawer');
+      drawer.setAttribute('aria-hidden', 'true');
+      drawer.setAttribute('inert', '');
       document.body.appendChild(drawer);
     }
 
     drawer.innerHTML = `
       <div class="drawer-header">
         <div class="drawer-title">
-          <h3>Canvas Synthesis (Heuristic)</h3>
+          <h2 id="aiDrawerHeading">Canvas Synthesis (Heuristic)</h2>
         </div>
-        <button id="btnCloseAiDrawer" class="btn-close-drawer">&times;</button>
+        <button type="button" id="btnCloseAiDrawer" class="btn-close-drawer" aria-label="Close synthesis drawer">&times;</button>
       </div>
 
       <div class="drawer-body">
-        <div class="ai-tabs-nav">
-          <button class="ai-tab-btn active" data-tab="summarizer">Summarizer</button>
-          <button class="ai-tab-btn" data-tab="mindmap">Mind Map</button>
-          <button class="ai-tab-btn" data-tab="clustering">Cluster</button>
-          <button class="ai-tab-btn" data-tab="duplicates">Duplicates</button>
-          <button class="ai-tab-btn" data-tab="tasks">Tasks</button>
-          <button class="ai-tab-btn" data-tab="workflow">Workflow</button>
+        <div class="ai-tabs-nav" role="tablist" aria-label="Synthesis tools">
+          <button type="button" id="tabBtnSummarizer" role="tab" aria-selected="true" aria-controls="aiTabSummarizer" class="ai-tab-btn active" data-tab="summarizer">Summarizer</button>
+          <button type="button" id="tabBtnMindmap" role="tab" aria-selected="false" aria-controls="aiTabMindmap" class="ai-tab-btn" data-tab="mindmap">Mind Map</button>
+          <button type="button" id="tabBtnClustering" role="tab" aria-selected="false" aria-controls="aiTabClustering" class="ai-tab-btn" data-tab="clustering">Cluster</button>
+          <button type="button" id="tabBtnDuplicates" role="tab" aria-selected="false" aria-controls="aiTabDuplicates" class="ai-tab-btn" data-tab="duplicates">Duplicates</button>
+          <button type="button" id="tabBtnTasks" role="tab" aria-selected="false" aria-controls="aiTabTasks" class="ai-tab-btn" data-tab="tasks">Tasks</button>
+          <button type="button" id="tabBtnWorkflow" role="tab" aria-selected="false" aria-controls="aiTabWorkflow" class="ai-tab-btn" data-tab="workflow">Workflow</button>
         </div>
 
-        <div id="aiTabSummarizer" class="ai-tab-content active">
+        <div id="aiTabSummarizer" role="tabpanel" aria-labelledby="tabBtnSummarizer" class="ai-tab-content active">
           <div class="ai-action-card">
-            <h4>Rule-Based Board Summarizer</h4>
+            <h3>Rule-Based Board Summarizer</h3>
             <p class="text-muted">Inspects canvas nodes via server heuristics to produce structured highlights and tasks.</p>
             <div class="btn-group mt-3">
-              <button id="btnAiSummarizeFull" class="btn-primary">Summarize Entire Board</button>
+              <button type="button" id="btnAiSummarizeFull" class="btn-primary">Summarize Entire Board</button>
             </div>
           </div>
-          <div id="aiSummaryOutput" class="ai-output-container mt-3" style="display:none;"></div>
+          <div id="aiSummaryOutput" class="ai-output-container mt-3" role="status" aria-live="polite" style="display:none;"></div>
         </div>
 
-        <div id="aiTabMindmap" class="ai-tab-content">
+        <div id="aiTabMindmap" role="tabpanel" aria-labelledby="tabBtnMindmap" class="ai-tab-content">
           <div class="ai-action-card">
-            <h4>Generate Mind Map</h4>
+            <h3>Generate Mind Map</h3>
             <p class="text-muted">Enter a topic to place a radial branch layout with connected nodes on your canvas.</p>
             <div class="form-group mt-2">
-              <input type="text" id="txtMindmapTopic" class="input-form" placeholder="Topic" value="Distributed Offline-First Architecture" />
+              <label for="txtMindmapTopic" class="sr-only">Mind map topic</label>
+              <input type="text" id="txtMindmapTopic" class="input-form" placeholder="Topic" aria-label="Mind map topic" value="Distributed Offline-First Architecture" />
             </div>
-            <button id="btnAiGenerateMindmap" class="btn-primary w-100 mt-3">Generate Mind Map on Canvas</button>
+            <button type="button" id="btnAiGenerateMindmap" class="btn-primary w-100 mt-3">Generate Mind Map on Canvas</button>
           </div>
         </div>
 
-        <div id="aiTabClustering" class="ai-tab-content">
+        <div id="aiTabClustering" role="tabpanel" aria-labelledby="tabBtnClustering" class="ai-tab-content">
           <div class="ai-action-card">
-            <h4>Heuristic Note Clustering</h4>
+            <h3>Heuristic Note Clustering</h3>
             <p class="text-muted">Groups sticky notes into color-coded columns via keyword &amp; server heuristics.</p>
-            <button id="btnAiClusterNotes" class="btn-primary w-100 mt-3">Auto-Cluster Sticky Notes</button>
+            <button type="button" id="btnAiClusterNotes" class="btn-primary w-100 mt-3">Auto-Cluster Sticky Notes</button>
           </div>
-          <div id="aiClusterOutput" class="ai-output-container mt-3" style="display:none;"></div>
+          <div id="aiClusterOutput" class="ai-output-container mt-3" role="status" aria-live="polite" style="display:none;"></div>
         </div>
 
-        <div id="aiTabDuplicates" class="ai-tab-content">
+        <div id="aiTabDuplicates" role="tabpanel" aria-labelledby="tabBtnDuplicates" class="ai-tab-content">
           <div class="ai-action-card">
-            <h4>Heuristic Duplicate Detection</h4>
+            <h3>Heuristic Duplicate Detection</h3>
             <p class="text-muted">Uses word-overlap similarity scoring to find near-duplicate notes with merge options.</p>
-            <button id="btnAiScanDuplicates" class="btn-primary w-100 mt-3">Scan for Duplicate Notes</button>
+            <button type="button" id="btnAiScanDuplicates" class="btn-primary w-100 mt-3">Scan for Duplicate Notes</button>
           </div>
-          <div id="aiDuplicatesOutput" class="ai-output-container mt-3" style="display:none;"></div>
+          <div id="aiDuplicatesOutput" class="ai-output-container mt-3" role="status" aria-live="polite" style="display:none;"></div>
         </div>
 
-        <div id="aiTabTasks" class="ai-tab-content">
+        <div id="aiTabTasks" role="tabpanel" aria-labelledby="tabBtnTasks" class="ai-tab-content">
           <div class="ai-action-card">
-            <h4>Rule-Based Action Extractor</h4>
+            <h3>Rule-Based Action Extractor</h3>
             <p class="text-muted">Detects action-verb keywords in sticky notes for review and approval onto canvas items.</p>
-            <button id="btnAiExtractTasks" class="btn-primary w-100 mt-3">Extract Tasks from Board</button>
+            <button type="button" id="btnAiExtractTasks" class="btn-primary w-100 mt-3">Extract Tasks from Board</button>
           </div>
-          <div id="aiTasksOutput" class="ai-output-container mt-3" style="display:none;"></div>
+          <div id="aiTasksOutput" class="ai-output-container mt-3" role="status" aria-live="polite" style="display:none;"></div>
         </div>
 
-        <div id="aiTabWorkflow" class="ai-tab-content">
+        <div id="aiTabWorkflow" role="tabpanel" aria-labelledby="tabBtnWorkflow" class="ai-tab-content">
           <div class="ai-action-card">
-            <h4>Rule-Based Workflow Generator</h4>
+            <h3>Rule-Based Workflow Generator</h3>
             <p class="text-muted">Matches prompt keywords against server workflow patterns to place a connected DAG pipeline.</p>
             <div class="form-group mt-2">
-              <textarea id="txtAiDrawerWorkflowPrompt" class="input-form" rows="3" placeholder="e.g. On webhook trigger, validate payload, and notify Slack"></textarea>
+              <label for="txtAiDrawerWorkflowPrompt" class="sr-only">Workflow description prompt</label>
+              <textarea id="txtAiDrawerWorkflowPrompt" class="input-form" rows="3" aria-label="Workflow description prompt" placeholder="e.g. On webhook trigger, validate payload, and notify Slack"></textarea>
             </div>
-            <button id="btnAiDrawerGenWorkflow" class="btn-primary w-100 mt-3">Generate Workflow on Canvas</button>
+            <button type="button" id="btnAiDrawerGenWorkflow" class="btn-primary w-100 mt-3">Generate Workflow on Canvas</button>
           </div>
         </div>
       </div>
@@ -134,10 +158,14 @@ export class AiDrawer {
 
     drawer.querySelectorAll('.ai-tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        drawer.querySelectorAll('.ai-tab-btn').forEach((b) => b.classList.remove('active'));
+        drawer.querySelectorAll('.ai-tab-btn').forEach((b) => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
         drawer.querySelectorAll('.ai-tab-content').forEach((c) => c.classList.remove('active'));
 
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
         const tab = btn.getAttribute('data-tab');
         const target = drawer.querySelector(`#aiTab${tab?.charAt(0).toUpperCase()}${tab?.slice(1)}`);
         if (target) target.classList.add('active');

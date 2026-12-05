@@ -75,7 +75,7 @@ export class StudioRail {
   private boundKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && this.activeTab !== null) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      this.closeDrawer();
+      this.closeDrawer(true);
     }
   };
 
@@ -100,10 +100,15 @@ export class StudioRail {
     }
   }
 
-  public closeDrawer(): void {
-    if (this.activeTab === null) return;
+  public closeDrawer(restoreFocus = false): void {
+    const prevTab = this.activeTab;
+    if (prevTab === null) return;
     this.activeTab = null;
     this.syncTabUi();
+    if (restoreFocus) {
+      const trigger = this.container.querySelector<HTMLElement>(`.studio-rail-tab[data-studio-tab="${prevTab}"]`);
+      trigger?.focus();
+    }
   }
 
   public isOpen(): boolean {
@@ -308,9 +313,10 @@ export class StudioRail {
             class="studio-rail-tab"
             data-studio-tab="templates"
             aria-expanded="false"
+            aria-controls="studioRailDrawer"
             title="Templates"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
             <span>Templates</span>
           </button>
 
@@ -319,9 +325,10 @@ export class StudioRail {
             class="studio-rail-tab"
             data-studio-tab="elements"
             aria-expanded="false"
+            aria-controls="studioRailDrawer"
             title="Elements (Sticky, Box, Circle, Text, Frame, Connector)"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><rect x="3" y="3" width="9" height="9" rx="2"></rect><circle cx="16.5" cy="16.5" r="4.5"></circle><path d="M14 5l6 6"></path></svg>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><rect x="3" y="3" width="9" height="9" rx="2"></rect><circle cx="16.5" cy="16.5" r="4.5"></circle><path d="M14 5l6 6"></path></svg>
             <span>Elements</span>
           </button>
 
@@ -330,9 +337,10 @@ export class StudioRail {
             class="studio-rail-tab"
             data-studio-tab="fonts"
             aria-expanded="false"
+            aria-controls="studioRailDrawer"
             title="Fonts"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" y1="20" x2="15" y2="20"></line><line x1="12" y1="4" x2="12" y2="20"></line></svg>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" y1="20" x2="15" y2="20"></line><line x1="12" y1="4" x2="12" y2="20"></line></svg>
             <span>Fonts</span>
           </button>
 
@@ -341,17 +349,18 @@ export class StudioRail {
             class="studio-rail-tab"
             data-studio-tab="media"
             aria-expanded="false"
+            aria-controls="studioRailDrawer"
             title="Media"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2.5"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2.5"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
             <span>Media</span>
           </button>
         </nav>
 
-        <aside id="studioRailDrawer" class="studio-rail-drawer" aria-hidden="true">
+        <aside id="studioRailDrawer" class="studio-rail-drawer" aria-hidden="true" aria-labelledby="studioDrawerTitle" inert>
           <div class="studio-drawer-header">
             <div class="studio-drawer-heading">
-              <h3 id="studioDrawerTitle">${escapeHtml(TAB_META.elements.label)}</h3>
+              <h2 id="studioDrawerTitle">${escapeHtml(TAB_META.elements.label)}</h2>
               <p id="studioDrawerSubtitle">${escapeHtml(TAB_META.elements.subtitle)}</p>
             </div>
             <button
@@ -445,11 +454,11 @@ export class StudioRail {
             <div class="studio-tab-panel" data-studio-panel="media" hidden>
               <div class="studio-section-label">Upload Image (WebP)</div>
               <div class="studio-media-dropzone" data-hook="studio-media-dropzone">
-                <svg viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" fill="none" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" fill="none" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <div class="studio-media-hint">Drop PNG, JPEG, or WebP here</div>
                 <button type="button" class="studio-media-btn" data-hook="studio-media-upload-btn">Choose Image</button>
-                <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden data-hook="studio-media-input" />
-                <div class="studio-media-status" data-hook="studio-media-status" hidden></div>
+                <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden data-hook="studio-media-input" aria-label="Upload image file" />
+                <div class="studio-media-status" data-hook="studio-media-status" role="status" aria-live="polite" hidden></div>
               </div>
               <div class="studio-section-label">Uploaded Assets</div>
               <div class="studio-media-gallery" data-hook="studio-media-gallery">
@@ -481,7 +490,7 @@ export class StudioRail {
     });
 
     this.container.querySelector('#btnCloseStudioDrawer')?.addEventListener('click', () => {
-      this.closeDrawer();
+      this.closeDrawer(true);
     });
 
     // Elements tab tool clicks -> preserve exact tool/add behavior
@@ -589,6 +598,7 @@ export class StudioRail {
     if (this.drawerEl) {
       this.drawerEl.classList.toggle('open', isOpen);
       this.drawerEl.setAttribute('aria-hidden', String(!isOpen));
+      this.drawerEl.toggleAttribute('inert', !isOpen);
     }
 
     if (this.activeTab) {
