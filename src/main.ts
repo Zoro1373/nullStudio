@@ -9,7 +9,7 @@ import { CanvasEngine } from './canvas/controller';
 import { CollaborativeToolbar } from './components/toolbar';
 import { PropertyInspector } from './components/propertyInspector';
 import { StudioRail, type UploadedMediaAsset } from './components/studioRail';
-import { showAlert, showPrompt } from './components/studioModal';
+import { showAlert, showConfirm, showPrompt } from './components/studioModal';
 import {
   ensureAuthSession,
   exchangeShareToken,
@@ -105,7 +105,12 @@ class CollaborativeCanvasApp {
 
     const params = new URLSearchParams(window.location.search);
     if (params.has('room')) {
-      this.showView('canvas', params.get('room') || 'hackathon');
+      const requestedRoom = (params.get('room') || '').trim();
+      if (requestedRoom) {
+        this.showView('canvas', requestedRoom);
+      } else {
+        this.showView('dashboard');
+      }
     } else if (window.location.hash === '#dashboard') {
       this.showView('dashboard');
     } else {
@@ -185,11 +190,15 @@ class CollaborativeCanvasApp {
     this.launchReel.start();
   }
 
-  private async openTemplateFromLanding(tplKey: string): Promise<void> {
-    const tpl = TEMPLATES_GALLERY[tplKey];
-    const title = tpl?.title || `Template Board (${tplKey})`;
+  private async createAndOpenNewBoard(templateKey?: string): Promise<void> {
+    const slug = Math.random().toString(36).slice(2, 7);
+    const tpl = templateKey ? TEMPLATES_GALLERY[templateKey] : undefined;
+    const title = tpl?.title || `Untitled Board (${slug})`;
     try {
-      await ensureAuthSession();
+      const auth = await ensureAuthSession();
+      if (!auth.authenticated) {
+        throw new Error(auth.error || 'Could not start an authenticated session');
+      }
       const res = await fetch('/api/rooms', {
         method: 'POST',
         credentials: 'same-origin',
@@ -204,15 +213,21 @@ class CollaborativeCanvasApp {
       if (!res.ok || !data?.room?.id) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
-      this.showView('canvas', data.room.id, tplKey);
+      this.showView('canvas', data.room.id, templateKey);
     } catch (err: any) {
       await showAlert({
-        title: 'Could Not Launch Template',
-        message: err?.message || 'Unable to create a room for this template on the server.',
+        title: 'Could Not Create Board',
+        message: err?.message || 'Unable to create a new board on the server.',
         tone: 'danger',
-        confirmLabel: 'OK'
+        confirmLabel: 'Back to Dashboard'
       });
+      this.currentRoomId = null;
+      this.showView('dashboard');
     }
+  }
+
+  private async openTemplateFromLanding(tplKey: string): Promise<void> {
+    await this.createAndOpenNewBoard(tplKey);
   }
 
   private teardownCanvasSession(): void {
@@ -299,12 +314,18 @@ class CollaborativeCanvasApp {
 
     landingEl.style.display = view === 'landing' ? 'block' : 'none';
     dashEl.style.display = view === 'dashboard' ? 'block' : 'none';
-    canvasEl.style.display = view === 'canvas' ? 'flex' : 'none';
+    if (view !== 'canvas') {
+      canvasEl.style.display = 'none';
+    } else if (this.canvasInitialized && this.currentRoomId === (roomId || new URLSearchParams(window.location.search).get('room') || '')) {
+      canvasEl.style.display = 'flex';
+    }
 
     const activeEl = view === 'landing' ? landingEl : view === 'dashboard' ? dashEl : canvasEl;
-    activeEl.classList.remove('page-transition-enter');
-    void activeEl.offsetWidth;
-    activeEl.classList.add('page-transition-enter');
+    if (view !== 'canvas' || canvasEl.style.display !== 'none') {
+      activeEl.classList.remove('page-transition-enter');
+      void activeEl.offsetWidth;
+      activeEl.classList.add('page-transition-enter');
+    }
 
     if (view === 'landing') {
       if (!this.landingPage) {
@@ -357,8 +378,22 @@ class CollaborativeCanvasApp {
   }
 
   private async bootstrapAndInitCanvas(targetRoom: string, seq: number): Promise<void> {
-    await ensureAuthSession();
+    const authStatus = await ensureAuthSession();
     if (this.canvasSessionSeq !== seq) return;
+
+    if (!authStatus.authenticated) {
+      stripShareParamsFromAddressBar();
+      await showAlert({
+        title: 'Session Unavailable',
+        message: `Could not initialize an authenticated session (${authStatus.error || 'backend unavailable'}). Please ensure the current server is running and try again.`,
+        tone: 'danger',
+        confirmLabel: 'Back to Dashboard'
+      });
+      if (this.canvasSessionSeq !== seq) return;
+      this.currentRoomId = null;
+      this.showView('dashboard');
+      return;
+    }
 
     const urlParams = new URLSearchParams(window.location.search);
     const rawShareToken = urlParams.get('share') || urlParams.get('token');
@@ -378,6 +413,26 @@ class CollaborativeCanvasApp {
 
     let accessRes = await fetchRoomAccess(targetRoom);
     if (!accessRes.ok) {
+      if (accessRes.status === 404 || accessRes.status === 410) {
+        const isDeleted = accessRes.status === 410;
+        const shouldCreateNew = await showConfirm({
+          title: isDeleted ? 'Board Deleted' : 'Board Not Found',
+          message: isDeleted
+            ? `The board "${targetRoom}" has been deleted. Create a new board instead?`
+            : `Board not found: "${targetRoom}" does not exist on the server. Would you like to create a new board?`,
+          confirmLabel: 'Create New Board',
+          cancelLabel: 'Back to Dashboard'
+        });
+        if (this.canvasSessionSeq !== seq) return;
+        if (shouldCreateNew) {
+          await this.createAndOpenNewBoard();
+          return;
+        }
+        this.currentRoomId = null;
+        this.showView('dashboard');
+        return;
+      }
+
       const promptMsg = exchangeError
         ? `${exchangeError}.\n\nPaste another share link/token to access "${targetRoom}", or cancel to return to the Dashboard:`
         : `You do not currently have permission to open "${targetRoom}" (${accessRes.error || 'Access required'}).\n\nPaste a valid share link/token or cancel to go back:`;
@@ -421,6 +476,13 @@ class CollaborativeCanvasApp {
 
     this.canvasInitialized = true;
     this.currentServerRole = accessRes.room.myRole;
+    const canvasEl = document.getElementById('canvasView');
+    if (canvasEl) {
+      canvasEl.style.display = 'flex';
+      canvasEl.classList.remove('page-transition-enter');
+      void canvasEl.offsetWidth;
+      canvasEl.classList.add('page-transition-enter');
+    }
     this.initPrimaryClient(accessRes.room.id, accessRes.room.name, accessRes.room.myRole);
   }
 

@@ -16,6 +16,7 @@
     "test:load": "node tests/load_test.js",
     "test:1000": "node tests/benchmark_1000_workers.js",
     "test:security": "node tests/security_auth.test.js",
+    "test:visitor": "node tests/e2e/visitor_entry_paths.mjs",
     "test:all": "node tests/crdt/acceptance.test.js && node tests/crdt_fuzz.test.js && node tests/features_test.js && node tests/security_auth.test.js && node tests/benchmark_scale.js && node tests/load_test.js && node tests/benchmark_1000_workers.js"
   },
   "dependencies": {

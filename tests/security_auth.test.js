@@ -210,6 +210,19 @@ async function run() {
     const visitorGetLegacy = await fetch(`${srv.baseUrl}/api/rooms/board-v1-legacy1`, { headers: { Cookie: owner.cookie } });
     assert.strictEqual(visitorGetLegacy.status, 403);
 
+    const visitorGetMissing = await fetch(`${srv.baseUrl}/api/rooms/board-v1-doesnotexist`, { headers: { Cookie: owner.cookie } });
+    assert.strictEqual(visitorGetMissing.status, 404);
+
+    const missingWsStatus = await new Promise((resolve) => {
+      const ws = new WebSocket(`${srv.wsBaseUrl}/board-v1-doesnotexist`, {
+        headers: { Cookie: owner.cookie, Origin: srv.origin }
+      });
+      ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
+      ws.on('open', () => { ws.close(); resolve(200); });
+      ws.on('error', () => {});
+    });
+    assert.strictEqual(missingWsStatus, 404);
+
     const visitorDeleteLegacy = await fetch(`${srv.baseUrl}/api/rooms/board-v1-legacy1`, {
       method: 'DELETE',
       headers: { Cookie: owner.cookie, Origin: srv.origin }

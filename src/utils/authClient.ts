@@ -4,6 +4,8 @@ export interface AuthSessionStatus {
   authenticated: boolean;
   userId: string | null;
   isAdmin: boolean;
+  status?: number;
+  error?: string;
 }
 
 export interface RoomAccessRecord {
@@ -41,15 +43,28 @@ export async function ensureAuthSession(): Promise<AuthSessionStatus> {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        return { authenticated: false, userId: null, isAdmin: false };
+        return {
+          authenticated: false,
+          userId: null,
+          isAdmin: false,
+          status: res.status,
+          error: data?.error || `HTTP ${res.status}`
+        };
       }
       return {
         authenticated: Boolean(data.authenticated),
         userId: typeof data.userId === 'string' ? data.userId : null,
-        isAdmin: Boolean(data.isAdmin)
+        isAdmin: Boolean(data.isAdmin),
+        status: res.status
       };
     } catch {
-      return { authenticated: false, userId: null, isAdmin: false };
+      return {
+        authenticated: false,
+        userId: null,
+        isAdmin: false,
+        status: 0,
+        error: 'Unable to reach server'
+      };
     } finally {
       inFlightSessionPromise = null;
     }

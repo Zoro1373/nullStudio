@@ -1385,10 +1385,11 @@ const server = http.createServer(async (req, res) => {
       // GET /api/rooms/:id
       if (parts.length === 3 && req.method === 'GET') {
         if (!roomKey) {
-          if (deletedRooms.has(rawRoomId)) {
+          const candidateIds = getRoomCandidateIds(rawRoomId);
+          if (deletedRooms.has(rawRoomId) || candidateIds.some((cid) => deletedRooms.has(cid))) {
             return sendJson(res, 410, { error: 'Room has been deleted' }, req);
           }
-          return sendJson(res, 403, { error: 'Access denied or room unavailable' }, req);
+          return sendJson(res, 404, { error: 'Board not found' }, req);
         }
         if (!access) {
           return sendJson(res, 403, { error: 'Forbidden: you do not have access to this room' }, req);
@@ -2109,7 +2110,7 @@ server.on('upgrade', (request, socket, head) => {
         return;
       }
     }
-    return rejectUpgrade(socket, '403 Forbidden', 'Room access denied');
+    return rejectUpgrade(socket, '404 Not Found', 'Board not found');
   }
 
   // 4. Enforce room permission strictly from server state (never client query params)
